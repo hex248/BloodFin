@@ -1,0 +1,41 @@
+# packages the released binary. while the repo is private, download the archive next to this file first.
+pkgname=bloodfin-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Native Jellyfin client"
+arch=(x86_64)
+url="https://github.com/hex248/BloodFin"
+license=(LicenseRef-unlicensed)
+depends=(curl fontconfig freetype2 glib2 'glibc>=2.38' harfbuzz hicolor-icon-theme libglvnd libsecret libxcb libxkbcommon mpv
+         vulkan-icd-loader wayland)
+optdepends=('org.freedesktop.secrets: stay signed in between launches')
+provides=(bloodfin)
+conflicts=(bloodfin)
+options=(!strip !debug)
+_id=dev.bloodfin.BloodFin
+_dir=bloodfin-$pkgver-linux-x86_64
+source=("$url/releases/download/v$pkgver/$_dir.tar.gz" "$_id.desktop"
+        "$_id"-{512,256,128,64,48,32}.png)
+sha256sums=('66fdbe4d5622ab221f55e91427091d33504898fdc9182e4df6c5b7d58bd54f36'
+            '355f1563cd6e1e9dd5c0aa5af3ff4d738b5e95a6648b9a9fcb3ca0c15b3f0a79'
+            '07084aca29778d629abd04f207eaee289e2714285a8ac7332919109bc843ce7f'
+            '3faf8b947fe76e5379cbc0dc30964d5d1a0cb08030bf46ebd2d2a5b8f36c8628'
+            'f174393ba5b4df6b8bbc53329348e9ef37f1e03261ba7aed79a0bcbb103eb5b3'
+            'cfc73f89ab7d6cc9d2103876a552e0b7b115db9c8f132078800d2fa5d7320b55'
+            '096b1defcd080bd3bebf6adb0bc54e4c0238c7a5a7f38967f9615fd2a9797f2f'
+            '2449519ead621f2c99f8f9c0c586b023185e1ad8114d969cb586215f61d3778d')
+
+package() {
+    cd "$_dir"
+    install -Dm755 -t "$pkgdir/usr/lib/bloodfin" bloodfin libwgpu_native.so
+    install -Dm644 -t "$pkgdir/usr/lib/bloodfin/assets/fonts" assets/fonts/*.ttf
+    install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" licenses/* assets/fonts/*.txt
+    install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+    install -d "$pkgdir/usr/bin"
+    ln -s /usr/lib/bloodfin/bloodfin "$pkgdir/usr/bin/bloodfin"
+    install -Dm644 -t "$pkgdir/usr/share/applications" "$srcdir/$_id.desktop"
+    local size
+    for size in 512 256 128 64 48 32; do
+        install -Dm644 "$srcdir/$_id-$size.png" "$pkgdir/usr/share/icons/hicolor/${size}x$size/apps/$_id.png"
+    done
+}

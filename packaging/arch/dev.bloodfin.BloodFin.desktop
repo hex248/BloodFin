@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=BloodFin
+GenericName=Jellyfin Client
+Comment=Watch films and shows from your Jellyfin servers
+Exec=bloodfin
+Icon=dev.bloodfin.BloodFin
+Terminal=false
+Categories=AudioVideo;Video;Player;
+Keywords=jellyfin;movies;films;tv;shows;media;
+StartupWMClass=bloodfin

@@ -4,6 +4,18 @@ A native Jellyfin client for Linux, written in [Blood](https://github.com/anomal
 
 It needs an x86_64 machine running Wayland, and has only been tested on Hyprland with an NVIDIA card.
 
+## Install on Arch
+
+This packages the released binary, with a launcher entry. While the repo is private, `gh` has to download the archive:
+
+```sh
+cd packaging/arch
+gh release download v0.1.0 -p '*.tar.gz'
+makepkg -si
+```
+
+Remove it with `sudo pacman -R bloodfin-bin`.
+
 ## Build and run
 
 Install [Blood](https://github.com/anomalyco/blood), then the libraries. On Arch:
