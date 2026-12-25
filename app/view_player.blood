@@ -1,0 +1,208 @@
+/// Controls over the playing video, which shows through wherever nothing is drawn.
+namespace bloodfin
+
+priv const PAD: f32 = 36.0
+
+pub fn draw_player(s: State, g: Gallery, mut v: ui.View<Msg>) {
+    v.key(.Space, ui.Mods {}, .TogglePause)
+    v.key(.Char { ch: 'k' }, ui.Mods {}, .TogglePause)
+    v.key(.Char { ch: 'f' }, ui.Mods {}, .ToggleFullscreen)
+    v.key(.Char { ch: 'm' }, ui.Mods {}, .ToggleMute)
+    v.key(.Char { ch: 's' }, ui.Mods {}, .SkipSegment)
+    v.key(.Char { ch: 'n' }, ui.Mods {}, .PlayNext)
+    v.key(.Char { ch: 'p' }, ui.Mods {}, .PlayPrevious)
+    v.key(.Char { ch: 'a' }, ui.Mods {}, .OpenPanel { panel: .Audio })
+    v.key(.Char { ch: 'c' }, ui.Mods {}, .OpenPanel { panel: .Subtitles })
+    if !s.controls_shown() { v.key(.Tab, ui.Mods {}, .Stir) }
+    let (w, h) = (v.width(), v.height())
+    // nothing plays yet or any more, so there is no video to see through to.
+    let covered = !(s.play.status is .Playing | .Ended)
+    let back = v.style(ui.Style { bg: if covered { .Some(rgb(0x000000)) } else { .None } })
+    v.stack("player", ui.Box { h: .Fill, style: back }) { mut v =>
+        if s.play.status is .Failed { draw_failure(s, mut v) } else if covered || s.play.buffering { draw_waiting(mut v) }
+        if s.controls_shown() {
+            draw_top(s, w, mut v)
+            if s.play.status is .Playing { draw_bottom(s, w, h, mut v) }
+        }
+        if !(s.play.panel is .None) { draw_panel(s, w, h, mut v) } else if s.play.status is .Playing { draw_offers(s, g, w, h, mut v) }
+    }
+    let stirred = s.play.stirred_ms
+    let now = s.now_ms
+    v.on_input { move e =>
+        match e.kind {
+            .Move => if now >= stirred + 250 { .Send(.Stir) } else { .Pass }
+            .Down { button: .Left, clicks } => .Send(if clicks % 2 == 0 { .DoubleClick } else { .TogglePause })
+            .Wheel { dy, .. } => .Send(.Volume { by: if dy > 0.0 { -5 } else { 5 } })
+            _ => .Pass
+        }
+    }
+}
+
+priv fn draw_waiting(mut v: ui.View<Msg>) {
+    v.col("waiting", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        let style = v.style(ui.Style { bg: .Some(shade(0.7)), corners: .Capsule, pad: ui.Insets.xy(20.0, 12.0) })
+        v.row("box", ui.Box { w: .Hug, style }) { mut v => words(mut v, "text", "Loading…", ink(14.0, MEDIUM, TEXT)) }
+    }
+}
+
+priv fn draw_failure(s: State, mut v: ui.View<Msg>) {
+    v.col("failure", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 18.0 }) { mut v =>
+        words(mut v, "text", s.play.error, ink(17.0, MEDIUM, TEXT))
+        push_button(mut v, "close", "Go back", .Plain, .ClosePlayer)
+    }
+}
+
+priv fn draw_top(s: State, w: f32, mut v: ui.View<Msg>) {
+    let fade = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0, 0.75), to: ui.Color.from_rgb(0, 0.0), vertical: true }), fade_enter: true, fade_exit: true })
+    v.row("top", ui.Box { h: .Fixed(120.0), gap: 14.0, pad: ui.Insets { left: PAD - 8.0, right: PAD, top: 24.0 }, style: fade }) { mut v =>
+        icon_button(mut v, "close", bloodfin.icon.ARROW_LEFT, "Stop and go back", 44.0, false, .ClosePlayer)
+        let item = s.play.item.clone()
+        let text_w = w - PAD * 2.0 - 60.0
+        v.col("names", ui.Box { gap: 3.0, pad: ui.Insets { top: 2.0 } }) { mut v =>
+            if item.series_name is .Some(show) {
+                line(mut v, "title", show, text_w, ink(18.0, SEMIBOLD, TEXT))
+                line(mut v, "more", subtitle(item), text_w, ink(14.0, REGULAR, MUTED))
+            } else {
+                line(mut v, "title", item.title(), text_w, ink(18.0, SEMIBOLD, TEXT))
+                line(mut v, "more", subtitle(item), text_w, ink(14.0, REGULAR, MUTED))
+            }
+        }
+    }
+}
+
+priv fn draw_bottom(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let bar_w = w - PAD * 2.0
+    let total = std.num.max(s.play.duration_ms, 1).to_f64()
+    let at = s.play.scrub ?? (s.play.position_ms.to_f64() / total).to_f32()
+    let shown_ms = (at.to_f64() * total).to_i64()
+    v.col("bottom", ui.Box { h: .Fixed(h), justify: .End }) { mut v =>
+        let fade = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0, 0.0), to: ui.Color.from_rgb(0, 0.85), vertical: true }), fade_enter: true, fade_exit: true })
+        v.col("controls", ui.Box { gap: 6.0, pad: ui.Insets { left: PAD, right: PAD, top: 60.0, bottom: 22.0 }, style: fade }) { mut v =>
+            v.row("times", ui.Box {}) { mut v =>
+                words(mut v, "now", clock(shown_ms), ink(13.5, MEDIUM, TEXT))
+                v.space()
+                words(mut v, "left", "-${clock(s.play.duration_ms - shown_ms)}", ink(13.5, MEDIUM, MUTED))
+            }
+            draw_seek_bar(s, at, (s.play.cached_ms.to_f64() / total).to_f32(), bar_w, mut v)
+            v.row("buttons", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                if s.has_previous() { icon_button(mut v, "previous", bloodfin.icon.SKIP_BACK, "Previous", 44.0, false, .PlayPrevious) }
+                icon_button(mut v, "back", bloodfin.icon.ROTATE_CCW, "Back 10 seconds", 44.0, false, .SeekBy { ms: -10_000 })
+                icon_button(mut v, "pause", if s.play.paused { bloodfin.icon.PLAY } else { bloodfin.icon.PAUSE }, if s.play.paused { "Play" } else { "Pause" }, 54.0, false, .TogglePause)
+                icon_button(mut v, "forward", bloodfin.icon.ROTATE_CW, "Forward 10 seconds", 44.0, false, .SeekBy { ms: 10_000 })
+                if s.has_next() { icon_button(mut v, "next", bloodfin.icon.SKIP_FORWARD, "Next", 44.0, false, .PlayNext) }
+                v.space()
+                draw_volume(s, mut v)
+                if s.streams("Audio").len() > 1 { icon_button(mut v, "audio", bloodfin.icon.AUDIO_LINES, "Audio", 44.0, s.play.panel is .Audio, .OpenPanel { panel: .Audio }) }
+                if !s.streams("Subtitle").is_empty() { icon_button(mut v, "subtitles", bloodfin.icon.CAPTIONS, "Subtitles", 44.0, s.play.panel is .Subtitles, .OpenPanel { panel: .Subtitles }) }
+                icon_button(mut v, "quality", bloodfin.icon.SETTINGS, "Quality", 44.0, s.play.panel is .Quality, .OpenPanel { panel: .Quality })
+                icon_button(mut v, "full", if s.fullscreen { bloodfin.icon.MINIMIZE } else { bloodfin.icon.MAXIMIZE }, "Full screen", 44.0, false, .ToggleFullscreen)
+            }
+        }
+    }
+}
+
+priv fn draw_seek_bar(s: State, at: f32, cached: f32, w: f32, mut v: ui.View<Msg>) {
+    let track = v.style(ui.Style { bg: .Some(glass(0.4)), corners: .Capsule })
+    let ahead = v.style(ui.Style { bg: .Some(glass(0.35)), corners: .Capsule })
+    let done = v.style(ui.Style { bg: .Some(rgb(ACCENT)), corners: .Capsule })
+    let knob = v.style(ui.Style { bg: .Some(rgb(TEXT)), corners: .Circle })
+    let thick: f32 = 5.0
+    v.stack("seek", ui.Box { w: .Fixed(w), h: .Fixed(22.0) }) { mut v =>
+        v.on_drag { e => scrub_message(e) }
+        v.col("track", ui.Box { pad: ui.Insets { top: 8.5 } }) { mut v => v.rect("bar", ui.Box { w: .Fixed(w), h: .Fixed(thick), style: track }) }
+        v.col("ahead", ui.Box { pad: ui.Insets { top: 8.5 } }) { mut v => v.rect("bar", ui.Box { w: .Fixed(w * ui.clamp01(cached)), h: .Fixed(thick), style: ahead }) }
+        v.col("done", ui.Box { pad: ui.Insets { top: 8.5 } }) { mut v => v.rect("bar", ui.Box { w: .Fixed(w * ui.clamp01(at)), h: .Fixed(thick), style: done }) }
+        v.col("knob", ui.Box { pad: ui.Insets { left: ui.clamp01(at) * (w - 14.0), top: 4.0 } }) { mut v => v.rect("dot", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: knob }) }
+    }
+    v.describe(0, clock(s.play.position_ms))
+}
+
+priv fn scrub_message(e: ui.DragEvent) -> Option<Msg> {
+    match e.kind {
+        .Start | .Move => .Some(.Scrub { at: e.ratio_x(), done: false })
+        .End => .Some(.Scrub { at: e.ratio_x(), done: true })
+        .Cancel => .Some(.CancelScrub)
+    }
+}
+
+priv fn draw_volume(s: State, mut v: ui.View<Msg>) {
+    let level = if s.play.muted { 0.0 } else { s.saved.settings.volume.to_f32() / 100.0 }
+    let glyph = if level <= 0.0 { bloodfin.icon.VOLUME_X } else if level < 0.5 { bloodfin.icon.VOLUME_1 } else { bloodfin.icon.VOLUME_2 }
+    icon_button(mut v, "mute", glyph, if s.play.muted { "Unmute" } else { "Mute" }, 44.0, false, .ToggleMute)
+    let track = v.style(ui.Style { bg: .Some(glass(0.4)), corners: .Capsule })
+    let fill = v.style(ui.Style { bg: .Some(rgb(TEXT)), corners: .Capsule })
+    v.stack("volume", ui.Box { w: .Fixed(96.0), h: .Fixed(22.0) }) { mut v =>
+        v.on_drag { e => if e.kind is .Cancel { .None } else { .Some(.SetVolume { at: e.ratio_x() }) } }
+        v.col("track", ui.Box { pad: ui.Insets { top: 9.0 } }) { mut v => v.rect("bar", ui.Box { w: .Fixed(96.0), h: .Fixed(4.0), style: track }) }
+        v.col("fill", ui.Box { pad: ui.Insets { top: 9.0 } }) { mut v => v.rect("bar", ui.Box { w: .Fixed(96.0 * level), h: .Fixed(4.0), style: fill }) }
+    }
+    v.describe(0, "${s.saved.settings.volume}%")
+}
+
+/// Skip button and next-item card, which stay up whether or not the controls are.
+priv fn draw_offers(s: State, g: Gallery, w: f32, h: f32, mut v: ui.View<Msg>) {
+    if s.offers_next() {
+        v.col("next-place", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .End, justify: .End, pad: ui.Insets { right: PAD, bottom: 150.0 } }) { mut v => draw_next(s, g, mut v) }
+        return
+    }
+    if s.saved.settings.skip is .Off { return }
+    let .Some(segment) = s.skippable() else { return }
+    v.col("skip-place", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .End, justify: .End, pad: ui.Insets { right: PAD, bottom: 150.0 } }) { mut v =>
+        bright_button(mut v, "skip", skip_label(segment.kind), .SkipSegment)
+    }
+}
+
+pub fn skip_label(kind: str) -> str {
+    match kind {
+        "Intro" => "Skip intro"
+        "Recap" => "Skip recap"
+        "Preview" => "Skip preview"
+        "Commercial" => "Skip ads"
+        _ => "Skip credits"
+    }
+}
+
+priv fn draw_next(s: State, g: Gallery, mut v: ui.View<Msg>) {
+    let panel = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(SURFACE, 0.96)), radius: 16.0, pad: ui.Insets.all(16.0), border_w: 1.0, border: .Some(glass(0.09)) })
+    v.col("next", ui.Box { w: .Fixed(340.0), gap: 12.0, style: panel }) { mut v =>
+        let seconds = std.num.max(s.play.duration_ms - s.play.position_ms, 0) / 1000
+        words(mut v, "head", if s.saved.settings.autoplay_next { "Up next in ${seconds}s" } else { "Up next" }, ink(13.0, MEDIUM, MUTED))
+        if s.play.next is .Some(item) {
+            if item.wide() is .Some(image) { g.draw(mut v, "still", image.url(s.session.url, g.pixels(306.0), g.pixels(172.0)), 306.0, 172.0, 8.0) }
+            line(mut v, "title", subtitle(item), 306.0, ink(15.0, SEMIBOLD, TEXT))
+        }
+        v.row("choices", ui.Box { gap: 8.0 }) { mut v =>
+            icon_label_button(mut v, "go", bloodfin.icon.PLAY, "Play now", .Primary, .PlayNext)
+            push_button(mut v, "stay", "Hide", .Plain, .KeepWatching)
+        }
+    }
+}
+
+priv fn draw_panel(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
+    v.col("panel-place", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .End, justify: .End, pad: ui.Insets { right: PAD, bottom: 96.0 } }) { mut v =>
+        let panel = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(SURFACE, 0.97)), radius: 14.0, pad: ui.Insets.all(8.0), border_w: 1.0, border: .Some(glass(0.09)) })
+        v.col("panel", ui.Box { w: .Fixed(320.0), max_h: h - 200.0, style: panel }) { mut v =>
+            v.scroll("choices", ui.Box { h: .Hug, max_h: h - 220.0 }) { mut v =>
+                match s.play.panel {
+                    .Audio => for x in s.streams("Audio") { choice(mut v, "a${x.index}", stream_name(x), s.play.audio == .Some(x.index), .PickAudio { index: x.index }) }
+                    .Subtitles => {
+                        choice(mut v, "off", "Off", (s.play.subtitle ?? -1) < 0, .PickSubtitle { index: -1 })
+                        for x in s.streams("Subtitle") { choice(mut v, "s${x.index}", stream_name(x), s.play.subtitle == .Some(x.index), .PickSubtitle { index: x.index }) }
+                    }
+                    .Quality => for mbps in QUALITIES { choice(mut v, "q$mbps", quality_name(mbps), s.saved.settings.max_mbps == mbps, .SetQuality { mbps }) }
+                    .None => {}
+                }
+            }
+        }
+    }
+}
+
+priv fn stream_name(x: bloodfin.api.Stream) -> str { x.display_title.clone() ?? "Track ${x.index}" }
+
+priv fn choice(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    menu_row(mut v, key, move msg) { mut v =>
+        line(mut v, "label", label, 240.0, ink(14.0, if on { SEMIBOLD } else { REGULAR }, if on { TEXT } else { MUTED }))
+        v.space()
+        if on { words(mut v, "on", bloodfin.icon.CHECK, ink(16.0, ICONS, ACCENT_HOVER)) }
+    }
+}

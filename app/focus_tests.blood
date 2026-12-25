@@ -1,0 +1,42 @@
+/// Where arrow keys go, how cards fit, and how times read.
+namespace bloodfin
+
+priv fn cost(to: ui.Rect, by: Direction) -> f32 { distance(ui.Rect.new(100.0, 100.0, 50.0, 50.0), to, by) ?? -1.0 }
+
+test "distance only counts what lies in that direction" {
+    let right = ui.Rect.new(170.0, 100.0, 50.0, 50.0)
+    assert cost(right, .Right) == 20.0
+    assert cost(right, .Left) == -1.0 && cost(right, .Up) == -1.0 && cost(right, .Down) == -1.0
+    assert cost(ui.Rect.new(100.0, 30.0, 50.0, 50.0), .Up) == 20.0
+    assert cost(ui.Rect.new(100.0, 170.0, 50.0, 50.0), .Down) == 20.0
+    assert cost(ui.Rect.new(30.0, 100.0, 50.0, 50.0), .Left) == 20.0
+}
+
+test "distance prefers the same row or column to something nearer but off to the side" {
+    let same_row = ui.Rect.new(250.0, 100.0, 50.0, 50.0)
+    let row_below = ui.Rect.new(160.0, 170.0, 50.0, 50.0)
+    assert cost(same_row, .Right) < cost(row_below, .Right)
+    let below = ui.Rect.new(100.0, 200.0, 50.0, 50.0)
+    let below_aside = ui.Rect.new(170.0, 160.0, 50.0, 50.0)
+    assert cost(below, .Down) < cost(below_aside, .Down)
+}
+
+test "fit_cards fills the width exactly and always has a card" {
+    for width in [320.0f32, 700.0, 1233.0, 2560.0] {
+        let cards = fit_cards(width, 168.0)
+        let used = cards.w * cards.count.to_f32() + 18.0 * (cards.count - 1).to_f32()
+        assert (used - width).abs() < 0.1 && cards.w >= 168.0
+    }
+    assert fit_cards(354.0, 168.0).count == 2 && fit_cards(353.0, 168.0).count == 1
+    let narrow = fit_cards(100.0, 168.0)
+    assert narrow.count == 1 && narrow.w == 100.0
+}
+
+test "clock shows hours only when there are some" {
+    assert clock(0) == "0:00" && clock(-5_000) == "0:00" && clock(65_999) == "1:05"
+    assert clock(3_599_000) == "59:59" && clock(3_723_000) == "1:02:03"
+}
+
+test "runtime rounds to whole minutes, at least one" {
+    assert runtime(0) == "1m" && runtime(59 * 60_000) == "59m" && runtime(120 * 60_000) == "2h" && runtime(95 * 60_000) == "1h 35m"
+}

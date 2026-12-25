@@ -1,0 +1,151 @@
+/// The screens before the main window: who is watching, adding a server, and signing in.
+namespace bloodfin
+
+priv const FORM_W: f32 = 400.0
+
+/// A centred column in the middle of the window, scrolling when the window is too short.
+@inline
+priv fn centered(mut v: ui.View<Msg>, key: str, width: f32, body: |mut ui.View<Msg>| -> ()) {
+    let min_h = v.height()
+    let scroll = v.open_scroll(key, ui.Box { h: .Fill })
+    let outer = v.open_col("middle", ui.Box { min_h, align: .Center, justify: .Center, pad: ui.Insets.xy(24.0, 40.0) })
+    let inner = v.open_col("form", ui.Box { w: .Fixed(width), gap: 14.0 })
+    body(mut v)
+    v.end(move inner)
+    v.end(move outer)
+    v.end(move scroll)
+}
+
+priv fn heading_block(mut v: ui.View<Msg>, title: str, about: str, w: f32) {
+    let big = v.style(ink(30.0, BOLD, TEXT))
+    v.text_box("title", title, .Fixed(w), .Hug, big)
+    if !about.is_empty() {
+        let small = v.style(ink(14.5, REGULAR, MUTED))
+        v.text_box("about", about, .Fixed(w), .Hug, small)
+    }
+    v.spacer("under", .Fixed(1.0), .Fixed(8.0))
+}
+
+priv fn draw_error(mut v: ui.View<Msg>, text: str) {
+    if text.is_empty() { return }
+    let style = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(ACCENT, 0.16)), radius: 10.0, pad: ui.Insets.xy(14.0, 11.0) })
+    v.col("error", ui.Box { style }) { mut v =>
+        let look = v.style(ink(13.5, MEDIUM, 0xffb3b8))
+        v.text_box("text", text, .Fixed(FORM_W - 28.0), .Hug, look)
+    }
+}
+
+pub fn draw_accounts(s: State, g: Gallery, mut v: ui.View<Msg>) {
+    let w = std.num.min(v.width() - 48.0, 760.0)
+    centered(mut v, "accounts", w) { mut v =>
+        heading_block(mut v, "Who's watching?", "", w)
+        for i in 0..s.saved.servers.len() {
+            let server = s.saved.servers[i].clone()
+            v.col(server.id, ui.Box { gap: 12.0, pad: ui.Insets { bottom: 18.0 } }) { mut v =>
+                line(mut v, "server", server.name, w, ink(14.0, SEMIBOLD, FAINT))
+                let per_row = std.num.max((w / 136.0).to_u64(), 1)
+                let row: u64 = 0
+                // one extra tile adds a user.
+                while row * per_row < server.users.len() + 1 {
+                    v.row_at("faces", row, ui.Box { gap: 16.0 }) { mut v =>
+                        for u in row * per_row..std.num.min((row + 1) * per_row, server.users.len() + 1) {
+                            let tile = v.style(ui.Style { radius: 16.0, pad: ui.Insets.xy(12.0, 14.0), bg: .Some(glass(0.0)), hover_bg: .Some(glass(0.08)), pressed_bg: .Some(glass(0.12)) })
+                            v.col_at("tile", u, ui.Box { w: .Fixed(120.0), gap: 12.0, align: .Center, style: tile }) { mut v =>
+                                if u < server.users.len() {
+                                    let user = server.users[u].clone()
+                                    v.on_click(.SwitchTo { server: server.id.clone(), user: user.id.clone() })
+                                    avatar(mut v, g, "face", server.url, user.id, user.name, user.image_tag, 84.0)
+                                    words(mut v, "name", fit(mut v, user.name, ui.Font.sized(14.0, MEDIUM), 96.0), ink(14.0, MEDIUM, TEXT))
+                                } else {
+                                    v.on_click(.AddUser { server: server.id.clone() })
+                                    let ring = v.style(ui.Style { corners: .Circle, bg: .Some(glass(0.07)) })
+                                    v.col("face", ui.Box { w: .Fixed(84.0), h: .Fixed(84.0), align: .Center, justify: .Center, style: ring }) { mut v =>
+                                        words(mut v, "plus", bloodfin.icon.PLUS, ink(28.0, ICONS, MUTED))
+                                    }
+                                    words(mut v, "name", "Add a user", ink(14.0, MEDIUM, MUTED))
+                                }
+                            }
+                        }
+                    }
+                    row += 1
+                }
+            }
+        }
+        icon_label_button(mut v, "server", bloodfin.icon.SERVER, "Add a server", .Plain, .AddServer)
+    }
+}
+
+pub fn draw_add_server(s: State, mut v: ui.View<Msg>) {
+    // on a focused button, Enter presses that button instead.
+    if s.typing { v.key(.Enter, ui.Mods {}, .Connect) }
+    centered(mut v, "add", FORM_W) { mut v =>
+        heading_block(mut v, "Add a server", "Enter the address of your Jellyfin server, or pick one found on your network.", FORM_W)
+        input(mut v, "address", "jellyfin.example.com", s.form.address, false) { move text => .Address { text } }
+        draw_error(mut v, s.form.error)
+        wide_button(mut v, "connect", if s.form.busy { "Connecting…" } else { "Connect" }, .Primary, .Connect)
+        if s.form.searching || !s.form.found.is_empty() {
+            v.spacer("gap", .Fixed(1.0), .Fixed(10.0))
+            words(mut v, "near", if s.form.found.is_empty() { "Looking for servers on your network…" } else { "On your network" }, ink(13.0, MEDIUM, FAINT))
+        }
+        for found in s.form.found {
+            let style = v.style(ui.Style { bg: .Some(rgb(SURFACE)), hover_bg: .Some(rgb(RAISED)), pressed_bg: .Some(rgb(RAISED)), radius: 12.0, pad: ui.Insets.xy(16.0, 12.0) })
+            v.row(found.id, ui.Box { gap: 14.0, align: .Center, style }) { mut v =>
+                v.on_click(.ConnectTo { address: found.address.clone() })
+                words(mut v, "icon", bloodfin.icon.SERVER, ink(20.0, ICONS, MUTED))
+                v.col("text", ui.Box { gap: 3.0 }) { mut v =>
+                    line(mut v, "name", found.name, 310.0, ink(14.5, SEMIBOLD, TEXT))
+                    line(mut v, "address", found.address, 310.0, ink(12.5, REGULAR, FAINT))
+                }
+            }
+        }
+        if !s.saved.servers.is_empty() { wide_button(mut v, "back", "Back", .Quiet, .Escape) }
+    }
+}
+
+pub fn draw_sign_in(s: State, g: Gallery, mut v: ui.View<Msg>) {
+    if !s.form.quick_code.is_empty() {
+        draw_quick_connect(s, mut v)
+        return
+    }
+    if s.typing { v.key(.Enter, ui.Mods {}, .SignIn) }
+    centered(mut v, "sign-in", FORM_W) { mut v =>
+        heading_block(mut v, "Sign in to ${s.form.server_name}", s.form.url, FORM_W)
+        if !s.form.users.is_empty() {
+            v.row("people", ui.Box { gap: 6.0 }) { mut v =>
+                for i in 0..std.num.min(s.form.users.len(), 4) {
+                    let user = s.form.users[i].clone()
+                    let on = user.name == s.form.username
+                    let style = v.style(ui.Style { radius: 12.0, pad: ui.Insets.xy(8.0, 10.0), bg: .Some(glass(if on { 0.12 } else { 0.0 })), hover_bg: .Some(glass(0.1)), pressed_bg: .Some(glass(0.14)) })
+                    v.col_at("user", i, ui.Box { w: .Fixed(92.0), gap: 8.0, align: .Center, style }) { mut v =>
+                        v.on_click(.PickUser { name: user.name.clone() })
+                        avatar(mut v, g, "face", s.form.url, user.id, user.name, user.primary_image_tag.clone() ?? "", 52.0)
+                        words(mut v, "name", fit(mut v, user.name, ui.Font.sized(13.0, MEDIUM), 76.0), ink(13.0, MEDIUM, TEXT))
+                    }
+                }
+            }
+        }
+        input(mut v, "username", "Username", s.form.username, false) { move text => .Username { text } }
+        input(mut v, "password", "Password", s.form.password, true) { move text => .Password { text } }
+        draw_error(mut v, s.form.error)
+        wide_button(mut v, "go", if s.form.busy { "Signing in…" } else { "Sign in" }, .Primary, .SignIn)
+        if s.form.quick_available { wide_button(mut v, "quick", "Use Quick Connect", .Plain, .QuickConnect) }
+        if s.form.url.starts_with("http://") {
+            let note = v.style(ink(12.5, REGULAR, FAINT))
+            v.text_box("plain", "This connection isn't encrypted. Only sign in this way on a network you trust.", .Fixed(FORM_W), .Hug, note)
+        }
+        wide_button(mut v, "back", "Back", .Quiet, .Escape)
+    }
+}
+
+priv fn draw_quick_connect(s: State, mut v: ui.View<Msg>) {
+    centered(mut v, "quick", FORM_W) { mut v =>
+        heading_block(mut v, "Quick Connect", "On a device where you're already signed in to ${s.form.server_name}, open Quick Connect in your user settings and enter this code.", FORM_W)
+        let box = v.style(ui.Style { bg: .Some(rgb(SURFACE)), radius: 16.0, pad: ui.Insets.xy(20.0, 26.0) })
+        v.col("code", ui.Box { align: .Center, style: box }) { mut v => words(mut v, "digits", spaced(s.form.quick_code), ink(42.0, BOLD, TEXT)) }
+        words(mut v, "wait", "Waiting for approval…", ink(13.5, MEDIUM, FAINT))
+        wide_button(mut v, "cancel", "Use a password instead", .Quiet, .CancelQuickConnect)
+    }
+}
+
+/// "123 456" is easier to copy by eye than "123456".
+pub fn spaced(code: str) -> str { if code.len() == 6 && code.is_char_boundary(3) { "${code[0..3]} ${code[3..6]}" } else { code.clone() } }

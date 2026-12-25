@@ -1,0 +1,149 @@
+namespace bloodfin
+
+/// Applies one message. Work for the outside world goes to `s.out`, and window work to `cmds`.
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .None => {}
+        .GoHome => s.go_home()
+        .GoBack => s.go_back()
+        .OpenLibrary { id, name, kind } => s.open_library(id, name, kind)
+        .OpenItem { id, name, kind } => s.open_item(id, name, kind)
+        .OpenSearch => {
+            s.open_simple(.Search, "Search")
+            s.focus = ui.key("app").child("page-${s.serial}").child("listing").child("find").child("query")
+        }
+        .OpenFavorites => s.open_simple(.Favorites, "Favorites")
+        .OpenSettings => s.open_simple(.Settings, "Settings")
+        .Search { text } => s.search(text)
+        .ToggleMenu { menu } => { s.menu = if s.menu == menu { .None } else { menu } }
+        .Refresh => s.reload()
+        .ShiftRow { row, by } => s.shift_row(row, by)
+        .Turn { by } => s.turn(by)
+        .SortBy { sort } => s.sort_by(sort)
+        .ShowOnly { filter } => s.show_only(filter)
+        .PickSeason { id } => s.pick_season(id)
+        .ToggleFavorite { id, on } => s.set_favorite(id, on)
+        .TogglePlayed { id, on } => s.set_played(id, on)
+        .DismissNotice => { s.notice = "" }
+
+        .ShowAccounts => s.show_accounts()
+        .SwitchTo { server, user } => s.switch_to(server, user)
+        .SignOut { server, user } => s.sign_out(server, user)
+        .AddServer => s.add_server()
+        .AddUser { server } => {
+            if s.saved.server(server) is .Some(at) {
+                let entry = s.saved.servers[at].clone()
+                s.add_server()
+                s.open_sign_in(entry.id, entry.name, entry.url)
+            }
+        }
+        .Address { text } => { s.form.address = move text }
+        .Connect => s.connect(s.form.address.clone())
+        .ConnectTo { address } => {
+            s.form.address = address.clone()
+            s.connect(address)
+        }
+        .Username { text } => { s.form.username = move text }
+        .Password { text } => { s.form.password = move text }
+        .PickUser { name } => {
+            s.form.username = move name
+            s.focus = form_field("sign-in", "password")
+        }
+        .SignIn => s.sign_in()
+        .QuickConnect => s.start_quick_connect()
+        .CancelQuickConnect => s.cancel_quick_connect()
+
+        .SetSkip { skip } => {
+            s.saved.settings.skip = skip
+            s.push(.Save)
+        }
+        .SetAutoplay { on } => {
+            s.saved.settings.autoplay_next = on
+            s.push(.Save)
+        }
+        .SetQuality { mbps } => s.set_quality(mbps)
+
+        .Play { id, from_start } => s.play(id, from_start)
+        .PlayAll { from } => s.play_all(from)
+        .ClosePlayer => s.close_player()
+        .TogglePause => s.toggle_pause()
+        .SeekBy { ms } => s.seek_by(ms)
+        .Scrub { at, done } => s.scrub(at, done)
+        .CancelScrub => { s.play.scrub = .None }
+        .DoubleClick => {
+            // the first click already paused or resumed.
+            s.toggle_pause()
+            s.toggle_fullscreen(mut cmds)
+        }
+        .Volume { by } => s.set_volume(s.saved.settings.volume + by)
+        .SetVolume { at } => s.set_volume((at * 100.0).to_i64())
+        .ToggleMute => s.toggle_mute()
+        .ToggleFullscreen => s.toggle_fullscreen(mut cmds)
+        .OpenPanel { panel } => {
+            s.stir()
+            s.play.panel = if s.play.panel == panel { .None } else { panel }
+        }
+        .PickAudio { index } => s.pick_audio(index)
+        .PickSubtitle { index } => s.pick_subtitle(index)
+        .SkipSegment => s.skip_segment()
+        .PlayNext => s.play_next()
+        .PlayPrevious => s.play_previous()
+        .KeepWatching => { s.play.keep_watching = true }
+        .Stir => s.stir()
+
+        .Tick => {
+            s.poll_quick_connect()
+            s.on_play_tick()
+            if !s.notice.is_empty() && s.now_ms >= s.notice_until_ms { s.notice = "" }
+        }
+        .TakeFocus => cmds.focus(s.focus)
+        .Escape => s.escape(mut cmds)
+        .CloseWindow => {
+            s.stop_playback()
+            cmds.quit()
+        }
+        // these only wake the event loop, which reads the news itself.
+        .Move { by } => { s.step = .Some(by) }
+        .Leap { by } => { s.leap = by }
+        .Native | .Player => {}
+    }
+    // playback can end on its own, and the library shouldn't stay full screen after it.
+    if s.fullscreen && !s.play.active {
+        s.fullscreen = false
+        cmds.fullscreen()
+    }
+}
+
+priv fn State.toggle_fullscreen(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if !s.play.active { return }
+    s.fullscreen = !s.fullscreen
+    cmds.fullscreen()
+}
+
+/// Backs out of the innermost thing that is open.
+priv fn State.escape(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.play.active {
+        if !(s.play.panel is .None) { s.play.panel = .None } else if s.fullscreen {
+            s.fullscreen = false
+            cmds.fullscreen()
+        } else { s.close_player() }
+    } else if !(s.menu is .None) { s.menu = .None } else {
+        match s.screen {
+            .Main => s.go_back()
+            .AddServer => { if !s.saved.servers.is_empty() { s.show_accounts() } }
+            .SignIn => { if s.saved.servers.is_empty() { s.add_server() } else { s.show_accounts() } }
+            _ => {}
+        }
+    }
+}
+
+/// Routes the answer to a request made in the current era.
+pub fn State.on_answer(mut s: State, tag: Tag, status: i64, final_url: str, body: [u8]) {
+    if s.on_form_answer(tag, status, final_url, body) { return }
+    if status == 401 && s.screen is .Main {
+        s.expired()
+        return
+    }
+    if s.on_page_answer(tag, status, body) { return }
+    let _ = s.on_play_answer(tag, status, body)
+}

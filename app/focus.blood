@@ -1,0 +1,76 @@
+/// Arrow keys move focus to the nearest control in that direction.
+namespace bloodfin
+
+/// Room kept between the focused control and the edges of a scrolling page.
+priv const MARGIN: f32 = 90.0
+
+/// How far `to` is from `from` going `by`, or `.None` when it isn't in that direction.
+/// Drifting sideways costs more than going further.
+pub fn distance(from: ui.Rect, to: ui.Rect, by: Direction) -> Option<f32> {
+    let (dx, dy) = (to.x + to.w / 2.0 - from.x - from.w / 2.0, to.y + to.h / 2.0 - from.y - from.h / 2.0)
+    let (along, across) = match by {
+        .Left => (from.x - to.x - to.w, gap(from.y, from.h, to.y, to.h))
+        .Right => (to.x - from.x - from.w, gap(from.y, from.h, to.y, to.h))
+        .Up => (from.y - to.y - to.h, gap(from.x, from.w, to.x, to.w))
+        .Down => (to.y - from.y - from.h, gap(from.x, from.w, to.x, to.w))
+    }
+    if along < -2.0 { return .None }
+    let drift = if by is .Left | .Right { dy.abs() } else { dx.abs() }
+    .Some(along + across * 4.0 + drift * 0.3)
+}
+
+/// The space between two spans, 0 when they overlap.
+priv fn gap(a: f32, a_len: f32, b: f32, b_len: f32) -> f32 {
+    std.num.max(std.num.max(b - a - a_len, a - b - b_len), 0.0)
+}
+
+/// Picks the next control and scrolls it into view. With nothing focused yet, that is the first
+/// one below the top bar.
+pub fn step_focus(mut scene: ui.Scene<Msg>, by: Direction) -> ui.Id {
+    let size = scene.vp()
+    // an open menu or panel keeps focus to itself.
+    let first: u64 = 0
+    for cover in [ui.key("app").child("menu"), ui.key("player").child("panel-place")] {
+        if scene.slab.v.decl.find(cover) is .Some(at) { first = at.to_u64() }
+    }
+    let from = scene.rect_of(scene.focused())
+    if scene.slab.v.decl.find(scene.focused()) is .Some(at) && at.to_u64() < first { from = .None }
+    let best = ui.NO_KEY
+    let best_rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    let best_cost: f32 = 1.0e9
+    for i in first..scene.slab.v.decl.len() {
+        if scene.slab.v.decl.msg[i] is .None && !(scene.slab.v.decl.kind[i] is ui.engine.Kind.Button) { continue }
+        let id = scene.slab.v.decl.id[i]
+        if id == scene.focused() { continue }
+        let .Some(rect) = scene.rect_of(id) else { continue }
+        // the menu's backdrop is a button as big as the window.
+        if rect.w <= 0.0 || rect.h <= 0.0 || (rect.w >= size.w && rect.h >= size.h) { continue }
+        let cost = if from is .Some(here) { distance(here, rect, by) ?? 1.0e9 } else if rect.y >= 0.0 { rect.y * 4.0 + rect.x + (if rect.y < BAR { 1.0e5 } else { 0.0 }) } else { 1.0e9 }
+        if cost < best_cost {
+            best = id
+            best_rect = rect
+            best_cost = cost
+        }
+    }
+    if !best.is_none() { reveal(mut scene, best_rect, size) }
+    best
+}
+
+/// Scrolls the page by `by` screenfuls.
+pub fn leap(mut scene: ui.Scene<Msg>, by: f32) {
+    let size = scene.vp()
+    scroll(mut scene, by * size.h, size)
+}
+
+priv fn scroll(mut scene: ui.Scene<Msg>, by: f32, size: ui.Size) {
+    let .Some(range) = scene.scroll_range(size.w / 2.0, size.h / 2.0) else { return }
+    let _ = scene.eph.scroll_by(ui.Id { bits: range.key }, by, range.most, scene.now_ns)
+    scene.invalidate()
+}
+
+priv fn reveal(mut scene: ui.Scene<Msg>, rect: ui.Rect, size: ui.Size) {
+    let low = rect.y + rect.h + MARGIN - size.h
+    let high = rect.y - MARGIN
+    let by = if high < 0.0 { high } else if low > 0.0 { std.num.min(low, high) } else { return }
+    scroll(mut scene, by, size)
+}

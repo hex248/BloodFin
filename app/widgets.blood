@@ -1,0 +1,201 @@
+/// The look of BloodFin, and the small pieces its screens are built from.
+namespace bloodfin
+
+pub const BG: u32 = 0x0b0a0d
+pub const SURFACE: u32 = 0x17161a
+pub const RAISED: u32 = 0x232227
+pub const HOVER: u32 = 0x302e35
+pub const TEXT: u32 = 0xf5f3f1
+pub const MUTED: u32 = 0xaaa6ae
+pub const FAINT: u32 = 0x77737c
+pub const ACCENT: u32 = 0xd9303c
+pub const ACCENT_HOVER: u32 = 0xec4550
+
+pub const REGULAR: u8 = 16
+pub const MEDIUM: u8 = 17
+pub const SEMIBOLD: u8 = 18
+pub const BOLD: u8 = 19
+pub const ICONS: u8 = 20
+pub const MASK: u8 = 21
+
+pub const GUTTER: f32 = 48.0
+
+pub fn rgb(color: u32) -> ui.Color { ui.Color.from_rgb(color, 1.0) }
+/// A veil of white. Colors blend in linear light, where even a little white looks bright.
+pub fn glass(alpha: f32) -> ui.Color { ui.Color.from_rgb(0xffffff, alpha * alpha) }
+pub fn shade(alpha: f32) -> ui.Color { ui.Color.from_rgb(BG, alpha) }
+
+pub fn ink(size: f32, face: u8, color: u32) -> ui.Style {
+    ui.Style { color: .Some(rgb(color)), font: ui.Font.sized(size, face) }
+}
+
+/// One line of text, cut short with an ellipsis when it is wider than `width`.
+pub fn line(mut v: ui.View<Msg>, key: str, text: str, width: f32, look: ui.Style) {
+    let shown = fit(mut v, text, look.font, width)
+    let style = v.style(look)
+    v.text_box(key, shown, .Fixed(width), .Hug, style)
+}
+
+/// Text as wide as it needs to be.
+pub fn words(mut v: ui.View<Msg>, key: str, text: str, look: ui.Style) {
+    let style = v.style(look)
+    v.text(key, text, style)
+}
+
+/// Wrapped text cut to about `lines` lines.
+pub fn paragraph(mut v: ui.View<Msg>, key: str, text: str, width: f32, lines: u64, look: ui.Style) {
+    let room = width * lines.to_f32() * 0.94
+    let shown = fit(mut v, text.replace("\n", " "), look.font, room)
+    let style = v.style(look)
+    v.text_box(key, shown, .Fixed(width), .Hug, style)
+}
+
+pub fn fit(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) -> str {
+    if v.measure_text(text, font) <= width { return text.clone() }
+    let low: u64 = 0
+    let high = text.len()
+    while low + 1 < high {
+        let middle = low + (high - low) / 2
+        let end = text.floor_char_boundary(middle)
+        if v.measure_text("${text[0..end]}…", font) <= width { low = middle } else { high = middle }
+    }
+    "${text[0..text.floor_char_boundary(low)].trim()}…"
+}
+
+@derive(Copy, Eq) pub enum Tone { Primary, Plain, Quiet }
+
+/// What a button looks like at rest; its label brightens along with it.
+priv struct Look {
+    size: f32 = 14.0
+    face: u8 = SEMIBOLD
+    color: ui.Color
+    hover_color: ui.Color
+    bg: ui.Color
+    hover_bg: ui.Color
+    pad: f32 = 18.0
+    corners: ui.CornerShape = .Rounded
+}
+
+priv fn tone_look(tone: Tone) -> Look {
+    match tone {
+        .Primary => Look { color: rgb(TEXT), hover_color: rgb(TEXT), bg: rgb(ACCENT), hover_bg: rgb(ACCENT_HOVER) }
+        .Plain => Look { color: rgb(TEXT), hover_color: rgb(TEXT), bg: glass(0.1), hover_bg: glass(0.18) }
+        .Quiet => Look { color: rgb(MUTED), hover_color: rgb(TEXT), bg: glass(0.0), hover_bg: glass(0.1) }
+    }
+}
+
+/// Every button in BloodFin: an optional icon and an optional label, centred in a clickable box.
+priv fn pressable(mut v: ui.View<Msg>, key: str, glyph: str, icon_size: f32, label: str, w: ui.Sizing, h: f32, look: Look, move msg: Msg) {
+    let style = v.style(ui.Style {
+        radius: 10.0, corners: look.corners, pad: ui.Insets.xy(look.pad, 0.0)
+        bg: .Some(look.bg), hover_bg: .Some(look.hover_bg), pressed_bg: .Some(look.hover_bg)
+    })
+    v.row(key, ui.Box { w, h: .Fixed(h), gap: 8.0, align: .Center, justify: .Center, style }) { mut v =>
+        v.on_click(move msg)
+        let text = ui.Style { color: .Some(look.color), hover_color: .Some(look.hover_color), inherit_hover: true }
+        if !glyph.is_empty() { words(mut v, "icon", glyph, ui.Style { font: ui.Font.sized(icon_size, ICONS), ..text }) }
+        if !label.is_empty() { words(mut v, "label", label, ui.Style { font: ui.Font.sized(look.size, look.face), ..text }) }
+    }
+}
+
+pub fn push_button(mut v: ui.View<Msg>, key: str, label: str, tone: Tone, move msg: Msg) {
+    pressable(mut v, key, "", 0.0, label, .Hug, 40.0, tone_look(tone), move msg)
+}
+
+pub fn wide_button(mut v: ui.View<Msg>, key: str, label: str, tone: Tone, move msg: Msg) {
+    pressable(mut v, key, "", 0.0, label, .Fill, 44.0, tone_look(tone), move msg)
+}
+
+/// A button with an icon before its label.
+pub fn icon_label_button(mut v: ui.View<Msg>, key: str, glyph: str, label: str, tone: Tone, move msg: Msg) {
+    pressable(mut v, key, glyph, 17.0, label, .Hug, 40.0, Look { pad: 16.0, ..tone_look(tone) }, move msg)
+}
+
+/// A round button showing only an icon; `name` is what a screen reader says.
+pub fn icon_button(mut v: ui.View<Msg>, key: str, glyph: str, name: str, size: f32, on: bool, move msg: Msg) {
+    let color = if on { rgb(ACCENT_HOVER) } else { rgb(TEXT) }
+    let look = Look { color, hover_color: color, bg: glass(0.0), hover_bg: glass(0.15), pad: 0.0, corners: .Circle }
+    pressable(mut v, key, glyph, size * 0.5, "", .Fixed(size), size, look, move msg)
+    v.describe(0, name)
+}
+
+/// One choice out of a few, side by side.
+pub fn chip(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    let base = Look { size: 13.0, face: MEDIUM, color: rgb(MUTED), hover_color: rgb(TEXT), bg: glass(0.07), hover_bg: glass(0.16), pad: 14.0, corners: .Capsule }
+    let look = if on { Look { color: rgb(BG), hover_color: rgb(BG), bg: rgb(TEXT), hover_bg: rgb(TEXT), ..base } } else { base }
+    pressable(mut v, key, "", 0.0, label, .Hug, 32.0, look, move msg)
+    v.describe(if on { ui.SELECTED } else { 0 }, label)
+}
+
+/// A destination in the top bar.
+pub fn nav(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    pressable(mut v, key, "", 0.0, label, .Hug, 36.0, Look {
+        size: 14.5, face: if on { SEMIBOLD } else { MEDIUM }, color: if on { rgb(TEXT) } else { rgb(MUTED) }, hover_color: rgb(TEXT)
+        bg: glass(if on { 0.1 } else { 0.0 }), hover_bg: glass(0.12), pad: 14.0, corners: .Capsule
+    }, move msg)
+}
+
+/// The skip button, bright enough to find over any picture.
+pub fn bright_button(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    pressable(mut v, key, "", 0.0, label, .Hug, 46.0, Look {
+        size: 15.0, color: rgb(BG), hover_color: rgb(BG), bg: rgb(TEXT), hover_bg: rgb(0xffffff), pad: 22.0
+    }, move msg)
+}
+
+pub fn input(mut v: ui.View<Msg>, key: str, label: str, value: str, secret: bool, send: |move str| -> Msg) {
+    let style = v.style(ui.Style {
+        font: ui.Font.sized(15.0, if secret && !value.is_empty() { MASK } else { REGULAR }), caret_ink: .Some(rgb(TEXT))
+        // the label stands in for an empty value, in the same ink.
+        color: .Some(rgb(if value.is_empty() { FAINT } else { TEXT })), radius: 10.0
+        bg: .Some(rgb(RAISED)), hover_bg: .Some(rgb(HOVER)), pressed_bg: .Some(rgb(RAISED))
+        border_w: 1.0, border: .Some(glass(0.08)), pressed_border: .Some(rgb(ACCENT)), pad: ui.Insets.xy(14.0, 12.0)
+    })
+    v.field(key, label, value, ui.FieldSpec { h: .Fixed(44.0), style }, send)
+}
+
+/// A round picture of a user, or their initial.
+pub fn avatar(mut v: ui.View<Msg>, g: Gallery, key: str, base: str, id: str, name: str, tag: str, size: f32) {
+    if !tag.is_empty() {
+        g.draw(mut v, key, "$base/UserImage?userId=$id&tag=${bloodfin.api.escape(tag)}", size, size, size / 2.0)
+        return
+    }
+    let tints: [u32; 6] = [0x8a2f3b, 0x3b5b8a, 0x3f7a5c, 0x7a5b2f, 0x6a4590, 0x2f7480]
+    let sum: u64 = 0
+    for c in name.chars() { sum += c.to_u64() }
+    let initial = if name.is_empty() { "?" } else { std.text.upper(name[0..std.num.max(name.floor_char_boundary(1), first_char_len(name))]) }
+    let style = v.style(ui.Style { bg: .Some(rgb(tints[sum % 6])), corners: .Circle })
+    v.col(key, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style }) { mut v =>
+        words(mut v, "initial", initial, ink(size * 0.42, SEMIBOLD, TEXT))
+    }
+}
+
+priv fn first_char_len(text: str) -> u64 {
+    for n in 1..text.len() {
+        if text.is_char_boundary(n) { return n }
+    }
+    text.len()
+}
+
+/// "1h 42m"
+pub fn runtime(ms: i64) -> str {
+    let minutes = std.num.max(ms / 60_000, 1)
+    if minutes < 60 { "${minutes}m" } else if minutes % 60 == 0 { "${minutes / 60}h" } else { "${minutes / 60}h ${minutes % 60}m" }
+}
+
+/// "1:02:03"
+pub fn clock(ms: i64) -> str {
+    let seconds = std.num.max(ms, 0) / 1000
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60)
+    if h > 0 { "$h:${two_digits(m)}:${two_digits(s)}" } else { "$m:${two_digits(s)}" }
+}
+
+priv fn two_digits(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// A thin bar filled from 0 to 1.
+pub fn meter(mut v: ui.View<Msg>, key: str, at: f32, w: f32, h: f32) {
+    let track = v.style(ui.Style { bg: .Some(glass(0.5)), corners: .Capsule, clip_children: true })
+    let fill = v.style(ui.Style { bg: .Some(rgb(ACCENT)), corners: .Capsule })
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: track }) { mut v =>
+        v.rect("fill", ui.Box { w: .Fixed(w * ui.clamp01(at)), h: .Fixed(h), style: fill })
+    }
+}

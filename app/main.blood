@@ -1,0 +1,307 @@
+/// The event loop: runs updates, carries out the effects they ask for, and feeds back the answers.
+namespace bloodfin
+
+/// How long quitting may wait for the last playback report to reach the server.
+priv const FAREWELL_MS: u32 = 1_500
+/// Fewer than the connections one server gets, so pictures never hold up anything else.
+priv const PICTURES_AT_ONCE: u64 = 6
+priv const TITLE: str = "BloodFin"
+
+priv struct Pending { era: u64, tag: Tag }
+
+/// What the event loop keeps beside the app's own state.
+priv struct Desk {
+    requests: Map<u32, Pending>
+    pictures: Map<u32, Shown>
+    /// Pictures still to be asked for.
+    waiting: Vec<Shown> = []
+    dir: str
+    cursor_hidden: bool = false
+    player_open: bool = false
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, native.PlayerHost, native.QueueHost, native.HttpHost, native.SecretHost, native.MediaHost, native.DiscoveryHost, std.sys.Host, std.tasks.PoolTasks } {
+        let jobs = std.sync.Channel.new<DecodeJob>(0)
+        let done = std.sync.Channel.new<Decoded>(0)
+        let code = scope {
+            let first = fork { decode_forever(jobs, done) }
+            let second = fork { decode_forever(jobs, done) }
+            let third = fork { decode_forever(jobs, done) }
+            let code = run(jobs, done)
+            std.sync.Channel.close(jobs)
+            std.tasks.Task.join_ok(move first)
+            std.tasks.Task.join_ok(move second)
+            std.tasks.Task.join_ok(move third)
+            code
+        }
+        std.sync.Channel.release(move jobs)
+        std.sync.Channel.release(move done)
+        code
+    }
+}
+
+priv fn decode_forever(jobs: std.sync.Channel<DecodeJob>, done: std.sync.Channel<Decoded>) needs { native.QueueHost } {
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
+        let _ = done.send(decode_picture(job))
+        native.QueueHost.wake()
+    }
+}
+
+priv fn run(jobs: std.sync.Channel<DecodeJob>, done: std.sync.Channel<Decoded>) -> u8
+    needs { ui.WindowHost, native.PlayerHost, native.QueueHost, native.HttpHost, native.SecretHost, native.MediaHost, native.DiscoveryHost, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    set_fonts(mut r)
+    let g = Gallery.new()
+    defer Gallery.close(move g)
+    let desk = Desk { requests: Map.new(), pictures: Map.new(), dir: config_dir() }
+    let s = State { now_ms: now_ms() }
+    if load_saved(desk.dir) is .Some(saved) { s.saved = saved.clone() } else {
+        set_aside(desk.dir)
+        std.sys.Stdio.eprintln("bloodfin: accounts.json couldn't be read, so it was set aside")
+    }
+    s.new_device = random_id()
+    s.start()
+    settle(mut s, mut r, mut desk, mut g, jobs)
+    let (queue_fd, player_fd) = (native.QueueHost.fd(), native.PlayerHost.fd())
+    while r.next(mut s,
+        { st, mut sh =>
+            sh.window_with(ui.app.MAIN, TITLE, ui.app.WindowSpec { capacity: 2048, kind: .Standard {
+                initial_size: ui.app.Size.new(1280.0, 800.0), min: .Some(ui.app.Size.new(720.0, 480.0))
+            } })
+            sh.on_close(.CloseWindow)
+            sh.fd(queue_fd, .Native)
+            sh.fd(player_fd, .Player)
+            if st.play.active || !st.form.quick_code.is_empty() || !st.notice.is_empty() {
+                sh.every("tick", std.time.millis(500), .Tick)
+            }
+        },
+        { _, st, mut v => draw(st, g, mut v) },
+        { mut st, move msg, mut cmds => update(mut st, move msg, mut cmds) },
+    ) {
+        s.now_ms = now_ms()
+        let news = drain_native(mut s, mut desk, mut g, jobs)
+        if s.play.active && read_player(mut s) { news = true }
+        if put_pictures(mut r, mut g, done) { news = true }
+        take_step(mut s, mut r)
+        settle(mut s, mut r, mut desk, mut g, jobs)
+        if news { r.invalidate(ui.app.MAIN) }
+    }
+    // the window may be gone, but a last report or a cleared token can still be on its way.
+    settle(mut s, mut r, mut desk, mut g, jobs)
+    if desk.player_open { native.PlayerHost.close() }
+    native.HttpHost.stop(FAREWELL_MS)
+    native.SecretHost.finish()
+    0
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+priv fn random_id() -> str needs { std.sys.Random } {
+    let bytes = std.sys.Random.bytes(16) catch { std.os.Errno { .. } => [] }
+    let id = ""
+    for b in bytes { id.push("${b.to_u64() + 256}") }
+    id
+}
+
+/// `assets` beside the program itself.
+priv fn asset_dir() -> str needs { std.sys.Fs } {
+    let program = std.path.resolve("/proc/self/exe") catch { _ => "" }
+    std.path.join(std.path.parent(program) ?? ".", "assets")
+}
+
+priv fn set_fonts(mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost, std.sys.Fs } {
+    let dir = asset_dir()
+    let files: [(u8, str); 6] = [
+        (REGULAR, "Geist-Regular"), (MEDIUM, "Geist-Medium"), (SEMIBOLD, "Geist-SemiBold"), (BOLD, "Geist-Bold")
+        (ICONS, "BloodFinIcons"), (MASK, "BloodFinMask")
+    ]
+    for (face, name) in files { r.font(face, "$dir/fonts/$name.ttf") }
+}
+
+/// Carries out queued effects and starts the downloads the last frame asked for.
+priv fn settle(mut s: State, mut r: ui.app.Runner<ui.app.Main, Msg>, mut desk: Desk, mut g: Gallery, jobs: std.sync.Channel<DecodeJob>)
+    needs { ui.WindowHost, native.PlayerHost, native.HttpHost, native.SecretHost, native.MediaHost, native.DiscoveryHost, std.sys.Fs, std.sys.Random } {
+    let _ = jobs
+    if s.new_device.is_empty() { s.new_device = random_id() }
+    let handle = r.window_handle(ui.app.MAIN)
+    let info = r.window(ui.app.MAIN) ?? ui.WindowInfo {}
+    let effects = std.mem.replace(mut s.out, [])
+    for effect in move effects { perform(mut s, mut desk, handle, info, move effect) }
+    if desk.player_open { native.PlayerHost.resize(handle, info.w.to_u32(), info.h.to_u32()) }
+    let hide = s.play.active && !s.controls_shown()
+    if hide != desk.cursor_hidden {
+        desk.cursor_hidden = hide
+        native.PlayerHost.hide_cursor(handle, if hide { 1 } else { 0 })
+        // subtitles make room for the controls.
+        if desk.player_open { set_player("sub-pos", if hide { "100" } else { "84" }) }
+    }
+    g.set_scale(info.scale)
+    // the newest page comes first, from its top down.
+    let missing = g.take_missing()
+    for i in 0..missing.len() { desk.waiting.push(missing[missing.len() - 1 - i].clone()) }
+    while !desk.waiting.is_empty() && desk.pictures.len() < PICTURES_AT_ONCE {
+        let want = desk.waiting.pop() catch { std.NotFound { .. } => break }
+        let id = native.HttpHost.start(b"GET", std.bytes.of_str(want.url), [], [], REQUEST_MS)
+        if id == 0 { g.fail(want.url) } else { desk.pictures.insert(id, want.clone()) }
+    }
+}
+
+priv fn perform(mut s: State, mut desk: Desk, handle: u64, info: ui.WindowInfo, move effect: Effect)
+    needs { native.PlayerHost, native.HttpHost, native.SecretHost, native.MediaHost, native.DiscoveryHost, std.sys.Fs } {
+    match move effect {
+        .Http { era, tag, method, url, auth, body, timeout_ms } => {
+            let headers = "Accept: application/json"
+            if !auth.is_empty() { headers.push("\nAuthorization: $auth") }
+            if !body.is_empty() { headers.push("\nContent-Type: application/json") }
+            let id = native.HttpHost.start(std.bytes.of_str(method), std.bytes.of_str(url), std.bytes.of_str(headers), std.bytes.of_str(body), timeout_ms)
+            if id != 0 { desk.requests.insert(id, Pending { era, tag }) } else if era == s.era { s.on_answer(tag, -2, url, []) }
+        }
+        .TokenLoad { server, user } => native.SecretHost.lookup(s.era.to_u32(), std.bytes.of_str(server), std.bytes.of_str(user))
+        .TokenSave { server, user, token } => native.SecretHost.store(0, std.bytes.of_str(server), std.bytes.of_str(user), std.bytes.of_str(token))
+        .TokenClear { server, user } => native.SecretHost.clear(std.bytes.of_str(server), std.bytes.of_str(user))
+        .Save => { if !store_saved(desk.dir, s.saved) { s.notify("Your settings couldn't be saved.") } }
+        .Discover => native.DiscoveryHost.start()
+        .PlayerOpen => {
+            if desk.player_open { return }
+            if native.PlayerHost.open(handle, info.w.to_u32(), info.h.to_u32()) == 0 {
+                desk.player_open = true
+                set_player("volume", "${s.saved.settings.volume}")
+            } else {
+                s.close_player()
+                s.notify("The video player couldn't start.")
+            }
+        }
+        .PlayerClose => {
+            if desk.player_open { native.PlayerHost.close() }
+            desk.player_open = false
+        }
+        .Load { url, auth, title, start_ms } => {
+            s.play.load = native.PlayerHost.load(std.bytes.of_str(url), std.bytes.of_str(auth), std.bytes.of_str(title), start_ms).to_i64()
+        }
+        .Command { words } => {
+            let joined: Vec<u8> = []
+            for i in 0..words.len() {
+                if i > 0 { joined.push(0) }
+                joined.push_bytes(std.bytes.of_str(words[i]))
+            }
+            let _ = native.PlayerHost.command(joined)
+        }
+        .Set { name, value } => set_player(name, value)
+        .MediaShow { title, subtitle, art, duration_ms, flags } => {
+            native.MediaHost.show(std.bytes.of_str(title), std.bytes.of_str(subtitle), std.bytes.of_str(art), duration_ms, flags)
+        }
+        .MediaProgress { seeked } => {
+            native.MediaHost.progress(if s.play.paused { 0 } else { 1 }, std.num.max(s.play.position_ms, 0).to_u64(), s.saved.settings.volume.to_u32(), if seeked { 1 } else { 0 })
+        }
+        .MediaHide => native.MediaHost.hide()
+        .Awake { on } => native.PlayerHost.keep_awake(if on { 1 } else { 0 })
+    }
+}
+
+priv fn set_player(name: str, value: str) needs { native.PlayerHost } {
+    let _ = native.PlayerHost.set(std.bytes.of_str(name), std.bytes.of_str(value))
+}
+
+/// Applies everything the native threads have finished. True when something may look different.
+priv fn drain_native(mut s: State, mut desk: Desk, mut g: Gallery, jobs: std.sync.Channel<DecodeJob>) -> bool needs { native.QueueHost } {
+    let news = false
+    while native.next_event() is .Some(event) {
+        news = true
+        match event.kind {
+            native.EVENT_HTTP => {
+                if desk.pictures.remove(event.id) is .Some(want) {
+                    if event.status == 200 {
+                        let _ = jobs.send(DecodeJob { url: want.url.clone(), bytes: event.body.clone(), w: want.w, h: want.h })
+                    } else { g.fail(want.url) }
+                } else if desk.requests.remove(event.id) is .Some(pending) && pending.era == s.era {
+                    s.on_answer(pending.tag, event.status, event.context, event.body)
+                }
+            }
+            native.EVENT_SECRET => {
+                if event.id == 0 {
+                    if event.status < 0 { s.notify("Your sign-in couldn't be saved to the keyring, so you'll be asked again next time.") }
+                } else if event.id == s.era.to_u32() { s.on_token(event.status, std.bytes.to_str(event.body) ?? "") }
+            }
+            native.EVENT_SERVER => {
+                if event.status == 0 { s.form.searching = false } else { s.on_found(event.body) }
+            }
+            native.EVENT_MEDIA => s.on_media_key(event.id, event.status)
+            _ => {}
+        }
+    }
+    news
+}
+
+/// Reads what mpv is doing. True when the window shows it.
+priv fn read_player(mut s: State) -> bool needs { native.PlayerHost } {
+    let f: [i64; 9] = [0; 9]
+    native.PlayerHost.state(mut f)
+    s.on_player(PlayerReading {
+        status: match f[0] {
+            1 => .Loading
+            2 => .Playing
+            3 => .Ended
+            4 => .Failed
+            _ => .Idle
+        }
+        position_ms: f[1], duration_ms: f[2], paused: f[3] != 0, buffering: f[4] != 0
+        muted: f[6] != 0, cached_ms: f[7], load: f[8]
+    })
+    true
+}
+
+priv fn put_pictures(mut r: ui.app.Runner<ui.app.Main, Msg>, mut g: Gallery, done: std.sync.Channel<Decoded>) -> bool needs { ui.WindowHost } {
+    let any = false
+    while done.try_recv() is .Ok(picture) {
+        any = true
+        let _ = r.with_window(ui.app.MAIN) { mut window => g.put(mut window, picture) }
+    }
+    any
+}
+
+/// Follows an arrow key, and notes what the next frame needs to know about this one.
+priv fn take_step(mut s: State, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
+    let .Some(slot) = r.find_slot(ui.app.MAIN) else { return }
+    let .Some(window) = r.take_slot(slot) else { return }
+    if s.step is .Some(by) {
+        s.step = .None
+        s.focus = step_focus(mut window.session.scene, by)
+    }
+    if s.leap != 0.0 {
+        leap(mut window.session.scene, s.leap)
+        s.leap = 0.0
+    }
+    let typing = is_typing(window.session.scene)
+    let scrolled = is_scrolled(window.session.scene)
+    let focused = window.session.scene.focused()
+    let ready = window.session.scene.slab.v.decl.find(s.focus) is .Some(_)
+    r.restore_slot(slot, move window)
+    if focused != s.focused {
+        s.focused = focused
+        // the controls stay up while someone tabs through them.
+        if !focused.is_none() { s.stir() }
+    }
+    if typing != s.typing || scrolled != s.scrolled {
+        s.typing = typing
+        s.scrolled = scrolled
+        r.invalidate(ui.app.MAIN)
+    }
+    if ready {
+        let _ = r.send(mut s, ui.app.MAIN, .TakeFocus) { mut st, move msg, mut cmds => update(mut st, move msg, mut cmds) }
+        s.focus = ui.NO_KEY
+    }
+}
+
+priv fn is_scrolled(scene: ui.Scene<Msg>) -> bool {
+    let size = scene.vp()
+    let .Some(range) = scene.scroll_range(size.w / 2.0, size.h - 4.0) else { return false }
+    scene.scroll_of(ui.Id { bits: range.key }) > 8.0
+}
+
+priv fn is_typing(scene: ui.Scene<Msg>) -> bool {
+    let .Some(at) = scene.slab.v.decl.find(scene.focused()) else { return false }
+    ui.engine.field_flags(scene.slab.v.decl, at.to_u64()).1
+}
