@@ -73,11 +73,12 @@ jobs:
           rm /c/Windows/System32/{libmpv-2,libcurl,libz}.dll
       - run: packaging/win/package
       - name: Smoke test
+        timeout-minutes: 12
         if: github.event_name == 'push' || inputs.smoke
         run: |
           scripts/smoke/server "$RUNNER_TEMP/server"
           # the installed program, away from everything the build left behind.
-          dist/BloodFin-*-setup.exe -VERYSILENT -SUPPRESSMSGBOXES
+          MSYS2_ARG_CONV_EXCL='*' dist/BloodFin-*-setup.exe /VERYSILENT /SUPPRESSMSGBOXES
           app=$(cygpath -w "$LOCALAPPDATA/Programs/BloodFin/BloodFin.exe")
           export PATH=/c/Windows/System32:/c/Windows/System32/WindowsPowerShell/v1.0:/usr/bin
           powershell -File scripts/smoke/win.ps1 "$app" "$(cygpath -w "$PWD/smoke/local")" http://localhost:8096 alice alice-pass
@@ -109,6 +110,7 @@ jobs:
       - run: . scripts/env && blood test app
       - run: packaging/mac/package
       - name: Smoke test
+        timeout-minutes: 12
         if: github.event_name == 'push' || inputs.smoke
         run: |
           scripts/smoke/server "$RUNNER_TEMP/server"

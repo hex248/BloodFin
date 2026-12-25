@@ -65,7 +65,8 @@ appimage)
     # it. ours are spares, each in a folder of its own so AppRun can add just the missing ones.
     spare=$tree/usr/lib/spare
     keep() { mkdir -p "$spare/$(basename "$1")" && cp -L "$1" "$spare/$(basename "$1")/"; }
-    for library in libva libva-drm libva-x11 libva-wayland libvdpau libvulkan libdrm; do
+    for library in libva libva-drm libva-x11 libva-wayland libvdpau libvulkan libdrm \
+        libglib-2.0 libgobject-2.0 libgio-2.0 libgmodule-2.0 libgthread-2.0 libmount libblkid libselinux libpcre2-8; do
         for file in $tree/usr/lib/$library.so.*; do [ ! -e "$file" ] || { keep "$file"; rm "$file"; }; done
     done
     # the ones linuxdeploy expects every computer to have, short of glibc and opengl, which can't be spared.

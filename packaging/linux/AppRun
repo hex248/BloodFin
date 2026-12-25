@@ -8,6 +8,4 @@ for folder in "$here"/usr/lib/spare/*; do
     *) export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$folder" ;;
     esac
 done
-# this computer's own plug-ins for glib don't fit the bundled one.
-export GIO_MODULE_DIR="$here/usr/lib/gio-modules"
 exec "$here/usr/lib/bloodfin/bloodfin" "$@"
