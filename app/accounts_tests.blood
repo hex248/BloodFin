@@ -1,0 +1,61 @@
+/// The accounts file.
+namespace bloodfin
+
+test "servers, users and settings survive a save" {
+    provide { std.sys.MemFs } {
+        let saved = two_servers()
+        saved.last_server = "s2"
+        saved.last_user = "u3"
+        saved.settings = Settings { volume: 35, max_mbps: 20, autoplay_next: false, skip: .Auto }
+        assert store_saved("/cfg/bloodfin", saved) && store_saved("/cfg/bloodfin", saved)
+        let .Some(back) = load_saved("/cfg/bloodfin") else { assert false; return }
+        assert std.json.encode(back) == std.json.encode(saved)
+        assert back.servers.len() == 2 && back.servers[0].users.len() == 2 && back.servers[1].users[0].device_id == "d3"
+        assert back.settings.skip is .Auto && back.settings.volume == 35 && !back.settings.autoplay_next
+        assert std.sys.Fs.list("/cfg/bloodfin")?.len() == 1
+    }
+}
+
+test "a missing accounts file is a fresh start" {
+    provide { std.sys.MemFs } {
+        let .Some(saved) = load_saved("/cfg") else { assert false; return }
+        assert saved.servers.is_empty() && saved.settings.volume == 100 && saved.settings.autoplay_next
+    }
+}
+
+test "an unreadable accounts file is reported and kept" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cfg")?
+        std.sys.write_text("/cfg/accounts.json", "{\"servers\":[")?
+        assert load_saved("/cfg").is_none()
+        set_aside("/cfg")
+        assert std.sys.Fs.read_text("/cfg/accounts.json.unreadable")? == "{\"servers\":["
+        assert load_saved("/cfg") is .Some(_)
+    }
+}
+
+test "a file from before a setting existed gets its default" {
+    let saved = std.json.decode<Saved>(r#"{"servers":[{"id":"s1","name":"Den","url":"https://den"}],"settings":{"volume":10}}"#)?
+    assert saved.servers[0].users.is_empty() && saved.settings.volume == 10 && saved.settings.autoplay_next && saved.settings.skip is .Ask
+}
+
+test "Saved.remove_user forgets a server with nobody left on it" {
+    let saved = two_servers()
+    saved.last_server = "s1"
+    saved.last_user = "u1"
+    saved.remove_user("s1", "u2")
+    assert saved.servers.len() == 2 && saved.last_user == "u1"
+    saved.remove_user("s1", "nobody")
+    saved.remove_user("nowhere", "u1")
+    assert saved.servers[0].users.len() == 1
+    saved.remove_user("s1", "u1")
+    assert saved.server("s1").is_none() && saved.servers.len() == 1 && saved.last_server.is_empty() && saved.last_user.is_empty()
+}
+
+test "putting a known server or user again replaces it" {
+    let saved = two_servers()
+    assert saved.put_server("s1", "Den 2", "https://new") == 0
+    saved.put_user(0, Account { id: "u1", name: "ann", device_id: "d9" })
+    assert saved.servers.len() == 2 && saved.servers[0].url == "https://new"
+    assert saved.servers[0].users.len() == 2 && saved.servers[0].users[0].device_id == "d9"
+}

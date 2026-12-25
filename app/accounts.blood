@@ -1,0 +1,117 @@
+/// Saved servers, users and preferences. Access tokens are never in here: they live in the keyring.
+namespace bloodfin
+
+@derive(std.Json)
+pub struct Account {
+    pub id: str
+    pub name: str
+    pub image_tag: str = ""
+    /// Jellyfin ties a sign-in to a device, so each user on this machine gets their own.
+    pub device_id: str
+}
+
+@derive(std.Json)
+pub struct Server {
+    pub id: str
+    pub name: str
+    pub url: str
+    pub users: Vec<Account> = []
+}
+
+@derive(std.Json, Copy, Eq)
+pub enum Skip { Ask, Auto, Off }
+
+@derive(std.Json)
+pub struct Settings {
+    pub volume: i64 = 100
+    /// Largest stream to ask for, in Mbit/s. 0 is the original quality.
+    pub max_mbps: u64 = 0
+    pub autoplay_next: bool = true
+    pub skip: Skip = .Ask
+}
+
+@derive(std.Json)
+pub struct Saved {
+    pub servers: Vec<Server> = []
+    pub last_server: str = ""
+    pub last_user: str = ""
+    pub settings: Settings = Settings {}
+}
+
+pub fn Saved.server(s: Saved, id: str) -> Option<u64> {
+    for i in 0..s.servers.len() {
+        if s.servers[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Server.user(s: Server, id: str) -> Option<u64> {
+    for i in 0..s.users.len() {
+        if s.users[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Adds or refreshes a server, keeping its users.
+pub fn Saved.put_server(mut s: Saved, id: str, name: str, url: str) -> u64 {
+    if s.server(id) is .Some(at) {
+        s.servers[at].name = name.clone()
+        s.servers[at].url = url.clone()
+        return at
+    }
+    s.servers.push(Server { id: id.clone(), name: name.clone(), url: url.clone() })
+    s.servers.len() - 1
+}
+
+pub fn Saved.put_user(mut s: Saved, server: u64, move account: Account) {
+    if s.servers[server].user(account.id) is .Some(at) {
+        s.servers[server].users[at] = move account
+    } else {
+        s.servers[server].users.push(move account)
+    }
+}
+
+/// Forgets a user, and the server too once nobody is left on it.
+pub fn Saved.remove_user(mut s: Saved, server_id: str, user_id: str) {
+    let .Some(at) = s.server(server_id) else { return }
+    s.servers[at].users = s.servers[at].users.clone().filter { u => u.id != user_id }
+    if s.servers[at].users.is_empty() { s.servers = s.servers.clone().filter { x => x.id != server_id } }
+    if s.last_server == server_id && s.last_user == user_id {
+        s.last_server = ""
+        s.last_user = ""
+    }
+}
+
+priv const FILE: str = "accounts.json"
+
+/// `$XDG_CONFIG_HOME/bloodfin`, or its usual place under home.
+pub fn config_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(dir) && dir.starts_with("/") { return std.path.join(dir, "bloodfin") }
+    std.path.join(std.sys.Env.var("HOME") ?? "/", ".config/bloodfin")
+}
+
+/// `.None` when the file exists but can't be used, so the caller can avoid overwriting it.
+pub fn load_saved(dir: str) -> Option<Saved> needs { std.sys.Fs } {
+    let path = std.path.join(dir, FILE)
+    try {
+        if !std.sys.Fs.exists(path)? { return .Some(Saved {}) }
+        .Some(std.json.decode<Saved>(std.sys.Fs.read_text(path)?)?)
+    } catch { _ => .None }
+}
+
+/// Keeps an unreadable accounts file for the user to look at, out of the way of the next save.
+pub fn set_aside(dir: str) needs { std.sys.Fs } {
+    let path = std.path.join(dir, FILE)
+    try { std.sys.Fs.rename(path, "$path.unreadable")? } catch { std.sys.IoError { .. } => {} }
+}
+
+/// Replaces the file in one step, so a crash can't leave half of it.
+pub fn store_saved(dir: str, saved: Saved) -> bool needs { std.sys.Fs } {
+    let path = std.path.join(dir, FILE)
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("$path.new", std.json.encode(saved))?
+        std.sys.Fs.rename("$path.new", path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}

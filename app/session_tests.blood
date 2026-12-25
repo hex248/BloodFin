@@ -1,0 +1,354 @@
+/// Signing in, switching and signing out. The helpers here serve the other test files too.
+namespace bloodfin
+
+priv const INFO: str = r#"{"Id":"s1","ServerName":"Den","Version":"10.10.0"}"#
+priv const SIGNED_IN: str = r#"{"User":{"Id":"u9","Name":"mia","PrimaryImageTag":null},"AccessToken":"tok-secret","ServerId":"s1"}"#
+
+/// Two users on one server and a third on another, with the first signed in and nothing pending.
+priv fn signed_in() -> State {
+    let s = State { new_device: "dev-new", saved: two_servers() }
+    s.switch_to("s1", "u1")
+    s.on_token(1, "tok-1")
+    s.out = []
+    s
+}
+
+priv fn two_servers() -> Saved {
+    let saved = Saved {}
+    let den = saved.put_server("s1", "Den", "https://den")
+    saved.put_user(den, Account { id: "u1", name: "ann", device_id: "d1" })
+    saved.put_user(den, Account { id: "u2", name: "bob", device_id: "d2" })
+    let attic = saved.put_server("s2", "Attic", "http://attic:8096")
+    saved.put_user(attic, Account { id: "u3", name: "cat", device_id: "d3" })
+    saved
+}
+
+priv fn tell(mut s: State, move msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, move msg, mut cmds)
+}
+
+priv fn answer(mut s: State, tag: Tag, status: i64, body: str) { s.on_answer(tag, status, "", std.bytes.of_str(body)) }
+
+/// How many pending requests have `part` in "METHOD url".
+priv fn asked(s: State, part: str) -> u64 {
+    let count: u64 = 0
+    for x in s.out {
+        if x is .Http { method, url, .. } && "$method $url".contains(part) { count += 1 }
+    }
+    count
+}
+
+/// "url auth body" of the newest request for `tag`, or nothing.
+priv fn request(s: State, tag: Tag) -> str {
+    let found = ""
+    for x in s.out {
+        if x is .Http { tag: t, url, auth, body, .. } && t == tag { found = "$url $auth $body" }
+    }
+    found
+}
+
+/// Where the first request with `part` in its url is among the effects.
+priv fn order(s: State, part: str) -> u64 {
+    for i in 0..s.out.len() {
+        if s.out[i] is .Http { url, .. } && url.contains(part) { return i }
+    }
+    std.u64.MAX
+}
+
+priv fn token_loads(s: State) -> str {
+    let out = ""
+    for x in s.out { if x is .TokenLoad { server, user } { out.push("$server/$user ") } }
+    out
+}
+
+priv fn token_clears(s: State) -> str {
+    let out = ""
+    for x in s.out { if x is .TokenClear { server, user } { out.push("$server/$user ") } }
+    out
+}
+
+priv fn at_sign_in() -> State {
+    let s = State { new_device: "dev-new" }
+    s.connect("http://den")
+    answer(mut s, .Probe { at: 0 }, 200, INFO)
+    s
+}
+
+priv fn joined(typed: str) -> str { std.text.join(candidates(typed), " ") }
+
+test "candidates tries the default ports only when none was given" {
+    assert joined("den.local") == "https://den.local https://den.local:8920 http://den.local http://den.local:8096"
+    assert joined("den:9000") == "https://den:9000 http://den:9000"
+    assert joined("  den:9000//  ") == "https://den:9000 http://den:9000"
+    assert joined("den/jellyfin/") == "https://den/jellyfin https://den:8920/jellyfin http://den/jellyfin http://den:8096/jellyfin"
+}
+
+test "candidates keeps a given scheme and refuses what can't be an address" {
+    assert joined("https://den/jf/") == "https://den/jf"
+    assert joined("http://den:8096") == "http://den:8096"
+    assert candidates("").is_empty() && candidates("   ").is_empty() && candidates("///").is_empty()
+    assert candidates("my server").is_empty() && candidates("ftp://den").is_empty()
+}
+
+test "candidates tells the colons of an IPv6 literal from a port" {
+    assert joined("[fd00::1]") == "https://[fd00::1] https://[fd00::1]:8920 http://[fd00::1] http://[fd00::1]:8096"
+    assert joined("[fd00::1]:9000") == "https://[fd00::1]:9000 http://[fd00::1]:9000"
+}
+
+test "connecting prefers https even when http answers first" {
+    let s = State {}
+    s.connect("den")
+    assert asked(s, "/System/Info/Public") == 4
+    answer(mut s, .Probe { at: 2 }, 200, INFO)
+    assert s.screen is .Starting && s.form.busy
+    answer(mut s, .Probe { at: 0 }, 200, INFO)
+    assert s.screen is .SignIn && s.form.url == "https://den" && s.form.server == "s1" && s.form.server_name == "Den"
+}
+
+test "connecting falls back to http once https has failed" {
+    let s = State {}
+    s.connect("den")
+    answer(mut s, .Probe { at: 2 }, 200, INFO)
+    answer(mut s, .Probe { at: 0 }, -7, "")
+    assert s.form.busy
+    answer(mut s, .Probe { at: 1 }, -7, "")
+    assert s.screen is .SignIn && s.form.url == "http://den"
+}
+
+test "connecting reports an address where nothing is Jellyfin, and can be tried again" {
+    let s = State {}
+    s.connect("den:80")
+    answer(mut s, .Probe { at: 0 }, -7, "")
+    assert s.form.busy && s.form.error.is_empty()
+    answer(mut s, .Probe { at: 1 }, 200, "<html>router</html>")
+    assert !s.form.busy && s.form.error.contains("No Jellyfin server")
+    let era = s.era
+    s.connect("http://den")
+    assert s.form.busy && s.form.error.is_empty() && s.era > era
+    answer(mut s, .Probe { at: 0 }, -28, "")
+    assert s.form.error == failure_text(-28)
+    s.connect("  ")
+    assert !s.form.busy && s.form.error.contains("Enter your server")
+}
+
+test "Escape gives up connecting, and the late answer changes nothing" {
+    let s = State { saved: two_servers() }
+    s.add_server()
+    s.connect("http://den")
+    let era = s.era
+    tell(mut s, .Escape)
+    assert s.screen is .Accounts && s.era > era && !s.form.busy
+    answer(mut s, .Probe { at: 0 }, 200, INFO)
+    assert s.screen is .Accounts
+}
+
+test "an address that answers but isn't Jellyfin says so" {
+    let s = State {}
+    s.connect("https://den")
+    answer(mut s, .Probe { at: 0 }, 200, "<html>router</html>")
+    assert s.form.error.contains("No Jellyfin server")
+}
+
+test "connecting adopts the address a redirect ends at" {
+    let s = State {}
+    s.connect("http://den")
+    s.on_answer(.Probe { at: 0 }, 200, "https://media.example/jf/System/Info/Public", std.bytes.of_str(INFO))
+    assert s.form.url == "https://media.example/jf"
+    assert request(s, .PublicUsers).starts_with("https://media.example/jf/Users/Public ")
+}
+
+test "connecting to a known server updates its address and keeps its users" {
+    let s = State { saved: two_servers() }
+    s.connect("http://10.0.0.2")
+    answer(mut s, .Probe { at: 0 }, 200, INFO)
+    assert s.saved.servers.len() == 2 && s.saved.servers[0].url == "http://10.0.0.2" && s.saved.servers[0].users.len() == 2
+}
+
+test "servers found on the network are listed once" {
+    let s = State {}
+    for body in [r#"{"Address":"http://a","Id":"s1","Name":"A"}"#, r#"{"Address":"http://b","Id":"s1","Name":"A"}"#, r#"{"Id":"s2"}"#, "junk"] {
+        s.on_found(std.bytes.of_str(body))
+    }
+    assert s.form.found.len() == 1 && s.form.found[0].address == "http://a"
+}
+
+test "signing in saves the account but never its token or password" {
+    let s = at_sign_in()
+    tell(mut s, .Username { text: " mia " })
+    tell(mut s, .Password { text: "hunter2" })
+    tell(mut s, .SignIn)
+    tell(mut s, .SignIn)
+    assert asked(s, "POST http://den/Users/AuthenticateByName") == 1
+    let sent = request(s, .SignIn)
+    assert sent.contains(r#"{"Username":"mia","Pw":"hunter2"}"#) && sent.contains(r#"DeviceId="dev-new""#) && !sent.contains("Token=")
+    answer(mut s, .SignIn, 200, SIGNED_IN)
+    assert s.screen is .Main && s.session.user == "u9" && s.session.token == "tok-secret"
+    assert s.form.password.is_empty()
+    assert s.saved.last_server == "s1" && s.saved.last_user == "u9" && s.saved.servers[0].users[0].device_id == "dev-new"
+    let saves: u64 = 0
+    for x in s.out {
+        if x is .TokenSave { server, user, token } && server == "s1" && user == "u9" && token == "tok-secret" { saves += 1 }
+        if x is .Http { url, .. } { assert !url.contains("tok-secret") }
+    }
+    assert saves == 1
+    assert request(s, .Views).contains(r#"Token="tok-secret""#)
+    let file = std.json.encode(s.saved)
+    assert file.contains("mia") && !file.contains("tok-secret") && !file.contains("hunter2")
+}
+
+test "a refused sign-in says why and keeps the form" {
+    let s = at_sign_in()
+    tell(mut s, .SignIn)
+    assert s.form.error == "Enter your username." && !s.form.busy
+    tell(mut s, .Username { text: "mia" })
+    tell(mut s, .SignIn)
+    answer(mut s, .SignIn, 401, "")
+    assert s.screen is .SignIn && !s.form.busy && s.form.username == "mia" && s.form.error.contains("isn't right")
+    tell(mut s, .SignIn)
+    answer(mut s, .SignIn, 200, "{}")
+    assert s.screen is .SignIn && !s.form.error.is_empty() && s.saved.servers.is_empty()
+}
+
+priv fn with_quick_code() -> State {
+    let s = at_sign_in()
+    answer(mut s, .QuickEnabled, 200, "true")
+    assert s.form.quick_available
+    s.now_ms = 1_000
+    tell(mut s, .QuickConnect)
+    assert asked(s, "POST http://den/QuickConnect/Initiate") == 1
+    answer(mut s, .QuickStart, 200, r#"{"Secret":"a/b","Code":"123456","Authenticated":false}"#)
+    s
+}
+
+test "Quick Connect polls every three seconds and signs in once approved" {
+    let s = with_quick_code()
+    assert s.form.quick_code == "123456"
+    s.now_ms = 3_999
+    tell(mut s, .Tick)
+    assert asked(s, "/QuickConnect/Connect") == 0
+    s.now_ms = 4_000
+    tell(mut s, .Tick)
+    tell(mut s, .Tick)
+    assert asked(s, "/QuickConnect/Connect?secret=a%2Fb") == 1
+    answer(mut s, .QuickPoll, 200, r#"{"Secret":"a/b","Code":"123456","Authenticated":false}"#)
+    assert request(s, .SignIn).is_empty()
+    answer(mut s, .QuickPoll, 200, r#"{"Secret":"a/b","Code":"123456","Authenticated":true}"#)
+    let sent = request(s, .SignIn)
+    assert sent.starts_with("http://den/Users/AuthenticateWithQuickConnect ") && sent.contains(r#"{"Secret":"a/b"}"#)
+    answer(mut s, .SignIn, 200, SIGNED_IN)
+    assert s.screen is .Main && s.saved.last_user == "u9"
+}
+
+test "an expired or cancelled Quick Connect code stops the polling" {
+    let s = with_quick_code()
+    answer(mut s, .QuickPoll, 404, "")
+    assert s.form.quick_code.is_empty() && s.form.error.contains("expired")
+    s.now_ms = 60_000
+    tell(mut s, .Tick)
+    assert asked(s, "/QuickConnect/Connect") == 0
+    let other = with_quick_code()
+    tell(mut other, .CancelQuickConnect)
+    answer(mut other, .QuickPoll, 200, r#"{"Secret":"a/b","Code":"123456","Authenticated":true}"#)
+    assert request(other, .SignIn).is_empty()
+}
+
+test "starting resumes the last account, asks for one, or asks for a server" {
+    let s = State { saved: two_servers() }
+    s.saved.last_server = "s2"
+    s.saved.last_user = "u3"
+    s.start()
+    assert s.screen is .Starting && token_loads(s) == "s2/u3 "
+    let undecided = State { saved: two_servers() }
+    undecided.start()
+    assert undecided.screen is .Accounts && undecided.out.is_empty()
+    let gone = State { saved: two_servers() }
+    gone.saved.last_server = "s1"
+    gone.saved.last_user = "nobody"
+    gone.start()
+    assert gone.screen is .Accounts
+    let fresh = State {}
+    fresh.start()
+    assert fresh.screen is .AddServer
+}
+
+test "switching accounts drops what belonged to the previous one" {
+    let s = signed_in()
+    answer(mut s, .Views, 200, r#"{"Items":[{"Id":"v1","CollectionType":"movies"}]}"#)
+    s.menu = .Accounts
+    s.notify("hello")
+    let era = s.era
+    tell(mut s, .SwitchTo { server: "s2", user: "u3" })
+    assert s.era > era && s.screen is .Starting && token_loads(s) == "s2/u3 "
+    assert s.views.is_empty() && s.pages.is_empty() && s.menu is .None && s.notice.is_empty() && s.session.token.is_empty()
+    s.out = []
+    s.on_token(1, "tok-3")
+    assert s.screen is .Main && s.saved.last_server == "s2" && s.saved.last_user == "u3"
+    let views = request(s, .Views)
+    assert views.starts_with("http://attic:8096/UserViews?userId=u3 ") && views.contains(r#"DeviceId="d3""#) && views.contains(r#"Token="tok-3""#)
+}
+
+test "a missing token asks for the password, and a missing keyring says so" {
+    for status in [0i64, 1, -1] {
+        let s = State { saved: two_servers() }
+        s.switch_to("s1", "u2")
+        s.on_token(status, "")
+        assert s.screen is .SignIn && s.form.server == "s1" && s.form.url == "https://den" && s.form.username == "bob"
+        assert s.form.error.contains("keyring") == (status < 0)
+    }
+    let s = signed_in()
+    s.on_token(0, "")
+    assert s.screen is .Main && s.session.token == "tok-1"
+}
+
+test "a rejected token is forgotten and the user signs in again" {
+    let s = signed_in()
+    let era = s.era
+    answer(mut s, .Row { page: s.pages[0].serial, row: 0 }, 401, "")
+    assert token_clears(s) == "s1/u1 " && s.screen is .SignIn && s.era > era
+    assert s.form.username == "ann" && s.form.error.contains("expired") && s.pages.is_empty()
+    assert s.saved.servers[0].users.len() == 2
+}
+
+test "signing out the current account stops playback before the token goes" {
+    let s = signed_in()
+    watch(mut s, "m1", MOVIE, DIRECT)
+    s.out = []
+    let era = s.era
+    tell(mut s, .SignOut { server: "s1", user: "u1" })
+    assert order(s, "/Sessions/Playing/Stopped") < order(s, "/Sessions/Logout")
+    // nothing may be asked on behalf of the account that is leaving, least of all in the next era.
+    assert asked(s, "/UserItems/Resume") == 0
+    for x in s.out {
+        if x is .Http { era: asked_in, .. } { assert asked_in == era }
+        if x is .Http { url, auth, .. } && url.contains("/Sessions/") { assert auth.contains(r#"Token="tok-1""#) }
+    }
+    assert token_clears(s) == "s1/u1 " && s.era > era && s.screen is .Accounts && !s.play.active
+    assert s.saved.server("s1") is .Some(_) && s.saved.servers[0].users.len() == 1 && s.saved.last_user.is_empty()
+}
+
+test "signing out another account leaves the current one alone" {
+    let s = signed_in()
+    let era = s.era
+    tell(mut s, .SignOut { server: "s2", user: "u3" })
+    assert s.screen is .Main && s.era == era && s.session.token == "tok-1" && asked(s, "/Sessions/Logout") == 0
+    assert token_clears(s) == "s2/u3 " && s.saved.server("s2").is_none() && s.saved.last_user == "u1"
+}
+
+test "signing out the last account asks for a server" {
+    let s = State {}
+    let at = s.saved.put_server("s1", "Den", "https://den")
+    s.saved.put_user(at, Account { id: "u1", name: "ann", device_id: "d1" })
+    s.switch_to("s1", "u1")
+    s.on_token(1, "tok-1")
+    s.sign_out("s1", "u1")
+    assert s.screen is .AddServer && s.saved.servers.is_empty()
+}
+
+test "adding a user signs in to the server already known" {
+    let s = signed_in()
+    tell(mut s, .AddUser { server: "s2" })
+    assert s.screen is .SignIn && s.form.url == "http://attic:8096" && s.form.server == "s2" && s.form.username.is_empty()
+    tell(mut s, .Escape)
+    assert s.screen is .Accounts && s.form.url.is_empty()
+}

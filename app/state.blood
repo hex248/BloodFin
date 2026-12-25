@@ -1,0 +1,288 @@
+/// Everything the window shows, and the messages that change it.
+namespace bloodfin
+
+pub enum Msg {
+    None
+    // main window
+    GoHome
+    GoBack
+    OpenLibrary { id: str, name: str, kind: str }
+    OpenItem { id: str, name: str, kind: str }
+    OpenSearch
+    OpenFavorites
+    OpenSettings
+    Search { text: str }
+    /// Opens a menu of the top bar, or closes it.
+    ToggleMenu { menu: Menu }
+    Refresh
+    ShiftRow { row: u64, by: i64 }
+    Turn { by: i64 }
+    SortBy { sort: Sort }
+    ShowOnly { filter: Filter }
+    PickSeason { id: str }
+    ToggleFavorite { id: str, on: bool }
+    TogglePlayed { id: str, on: bool }
+    DismissNotice
+    // accounts
+    ShowAccounts
+    SwitchTo { server: str, user: str }
+    SignOut { server: str, user: str }
+    AddServer
+    AddUser { server: str }
+    Address { text: str }
+    Connect
+    ConnectTo { address: str }
+    Username { text: str }
+    Password { text: str }
+    PickUser { name: str }
+    SignIn
+    QuickConnect
+    CancelQuickConnect
+    // settings
+    SetSkip { skip: Skip }
+    SetAutoplay { on: bool }
+    SetQuality { mbps: u64 }
+    // playback
+    Play { id: str, from_start: bool }
+    PlayAll { from: u64 }
+    ClosePlayer
+    TogglePause
+    SeekBy { ms: i64 }
+    Scrub { at: f32, done: bool }
+    CancelScrub
+    DoubleClick
+    Volume { by: i64 }
+    SetVolume { at: f32 }
+    ToggleMute
+    ToggleFullscreen
+    OpenPanel { panel: Panel }
+    PickAudio { index: i64 }
+    PickSubtitle { index: i64 }
+    SkipSegment
+    PlayNext
+    PlayPrevious
+    KeepWatching
+    Stir
+    // from the event loop
+    Native
+    Player
+    Tick
+    Move { by: Direction }
+    /// Scrolls by `by` screenfuls.
+    Leap { by: f32 }
+    TakeFocus
+    Escape
+    CloseWindow
+}
+
+@derive(Copy, Eq) pub enum Direction { Left, Right, Up, Down }
+/// Menus of the top bar; `Libraries` lists the ones that don't fit in it.
+@derive(Copy, Eq) pub enum Menu { None, Accounts, Libraries }
+@derive(Copy, Eq) pub enum Panel { None, Audio, Subtitles, Quality }
+@derive(Copy, Eq) pub enum Sort { Name, Added, Released, Rating }
+@derive(Copy, Eq) pub enum Filter { All, Unplayed, Favorites }
+@derive(Copy, Eq) pub enum Screen { Starting, Accounts, AddServer, SignIn, Main }
+@derive(Copy, Eq) pub enum PageKind { Home, Library, Search, Favorites, Detail, Settings }
+
+/// What a request was for, so its answer finds its way home.
+@derive(Copy, Eq)
+pub enum Tag {
+    Ignore
+    Probe { at: u64 }
+    PublicUsers
+    QuickEnabled
+    QuickStart
+    QuickPoll
+    SignIn
+    Views
+    Row { page: u64, row: u64 }
+    PageItems { page: u64 }
+    Detail { page: u64 }
+    Seasons { page: u64 }
+    /// `season` is its place in the page's list.
+    Episodes { page: u64, season: u64 }
+    Similar { page: u64 }
+    PlayItem { play: u64 }
+    PlayNextUp { play: u64 }
+    PlaybackInfo { play: u64 }
+    Segments { play: u64 }
+    Adjacent { play: u64 }
+}
+
+/// Work for the event loop to carry out after an update.
+pub enum Effect {
+    /// `era` is when it was asked for, which decides whether the answer still matters.
+    Http { era: u64, tag: Tag, method: str, url: str, auth: str, body: str, timeout_ms: u32 }
+    TokenLoad { server: str, user: str }
+    TokenSave { server: str, user: str, token: str }
+    TokenClear { server: str, user: str }
+    Save
+    Discover
+    PlayerOpen
+    PlayerClose
+    Load { url: str, auth: str, title: str, start_ms: u64 }
+    Command { words: Vec<str> }
+    Set { name: str, value: str }
+    MediaShow { title: str, subtitle: str, art: str, duration_ms: u64, flags: u32 }
+    MediaProgress { seeked: bool }
+    MediaHide
+    Awake { on: bool }
+}
+
+pub struct Row {
+    pub title: str
+    pub items: Vec<bloodfin.api.Item> = []
+    pub first: u64 = 0
+    pub wide: bool = false
+}
+
+pub struct Page {
+    /// Which answers belong here; changes whenever earlier ones should be ignored.
+    pub serial: u64
+    /// Identifies the page on screen; a new one opens scrolled to the top.
+    pub view: u64 = 0
+    pub kind: PageKind
+    pub title: str
+    pub id: str = ""
+    /// The library's collection type.
+    pub of: str = ""
+    pub loading: bool = true
+    pub error: str = ""
+    pub items: Vec<bloodfin.api.Item> = []
+    pub total: u64 = 0
+    pub start: u64 = 0
+    pub sort: Sort = .Name
+    pub filter: Filter = .All
+    pub query: str = ""
+    pub rows: Vec<Row> = []
+    pub item: Option<bloodfin.api.Item> = .None
+    pub seasons: Vec<bloodfin.api.Item> = []
+    pub season: str = ""
+}
+
+pub const PAGE_SIZE: u64 = 60
+
+/// Who is signed in, and how to talk to their server.
+pub struct Session {
+    pub server: str = ""
+    pub server_name: str = ""
+    pub url: str = ""
+    pub user: str = ""
+    pub user_name: str = ""
+    pub image_tag: str = ""
+    pub device: str = ""
+    pub token: str = ""
+}
+
+@derive(Copy, Eq) pub enum ProbeState { Waiting, Answered, Failed }
+
+pub struct Probe {
+    pub url: str
+    pub state: ProbeState = .Waiting
+    pub info: bloodfin.api.ServerInfo = bloodfin.api.ServerInfo {}
+}
+
+/// The add-server and sign-in forms.
+pub struct Form {
+    pub address: str = ""
+    pub probes: Vec<Probe> = []
+    pub found: Vec<bloodfin.api.Found> = []
+    pub searching: bool = false
+    pub server: str = ""
+    pub server_name: str = ""
+    pub url: str = ""
+    pub username: str = ""
+    pub password: str = ""
+    pub device: str = ""
+    pub users: Vec<bloodfin.api.User> = []
+    pub busy: bool = false
+    pub error: str = ""
+    pub quick_available: bool = false
+    pub quick_secret: str = ""
+    pub quick_code: str = ""
+    pub quick_next_ms: u64 = 0
+}
+
+@derive(Copy, Eq) pub enum PlayStatus { Idle, Loading, Playing, Ended, Failed }
+
+pub struct Playing {
+    pub active: bool = false
+    pub serial: u64 = 0
+    pub item: bloodfin.api.Item = bloodfin.api.Item {}
+    pub source: bloodfin.api.Source = bloodfin.api.Source {}
+    pub session: str = ""
+    pub transcoding: bool = false
+    pub audio: Option<i64> = .None
+    pub subtitle: Option<i64> = .None
+    pub load: i64 = 0
+    pub status: PlayStatus = .Idle
+    pub position_ms: i64 = 0
+    pub duration_ms: i64 = 0
+    pub cached_ms: i64 = 0
+    pub paused: bool = false
+    pub buffering: bool = false
+    pub muted: bool = false
+    pub scrub: Option<f32> = .None
+    /// The server was told that this item started and not yet that it stopped.
+    pub reported: bool = false
+    pub report_at_ms: u64 = 0
+    pub segments: Vec<bloodfin.api.Segment> = []
+    /// Ends of the segments skipped without asking, so seeking back into one plays it.
+    pub skipped: Vec<i64> = []
+    pub previous: Option<bloodfin.api.Item> = .None
+    pub next: Option<bloodfin.api.Item> = .None
+    pub keep_watching: bool = false
+    /// Items still to come from a playlist or collection, and where the current one is.
+    pub queue: Vec<str> = []
+    pub queue_at: u64 = 0
+    pub panel: Panel = .None
+    pub stirred_ms: u64 = 0
+    pub error: str = ""
+}
+
+pub struct State {
+    pub saved: Saved = Saved {}
+    pub screen: Screen = .Starting
+    pub session: Session = Session {}
+    /// Rises with every change of account; answers to older requests are dropped.
+    pub era: u64 = 0
+    pub form: Form = Form {}
+    pub views: Vec<bloodfin.api.Item> = []
+    pub pages: Vec<Page> = []
+    pub serial: u64 = 0
+    pub menu: Menu = .None
+    pub notice: str = ""
+    pub notice_until_ms: u64 = 0
+    pub play: Playing = Playing {}
+    pub fullscreen: bool = false
+    pub now_ms: u64 = 0
+    /// A random device id for the next sign-in, kept topped up by the event loop.
+    pub new_device: str = ""
+    pub out: Vec<Effect> = []
+    /// Where keyboard focus goes as soon as that control is on screen.
+    pub focus: ui.Id = ui.NO_KEY
+    /// A text field has the keyboard, so arrows belong to it.
+    pub typing: bool = false
+    /// The control that had focus in the last frame.
+    pub focused: ui.Id = ui.NO_KEY
+    /// Whether the page is scrolled away from its top.
+    pub scrolled: bool = false
+    /// An arrow key waiting for the event loop, which knows where things are on screen.
+    pub step: Option<Direction> = .None
+    /// Screenfuls to scroll by, waiting for the event loop too.
+    pub leap: f32 = 0.0
+}
+
+pub fn State.push(mut s: State, move effect: Effect) { s.out.push(move effect) }
+
+pub fn State.page(s: State, serial: u64) -> Option<u64> {
+    for i in 0..s.pages.len() {
+        if s.pages[i].serial == serial { return .Some(i) }
+    }
+    .None
+}
+
+pub fn State.notify(mut s: State, text: str) {
+    s.notice = text.clone()
+    s.notice_until_ms = s.now_ms + 6000
+}

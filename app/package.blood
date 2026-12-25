@@ -1,0 +1,10 @@
+Package {
+    name: "bloodfin"
+    entry: "bloodfin.main"
+    deps: [
+        Dep { name: "image" }
+        Dep { name: "native", allow_ffi: true }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+    ]
+}

@@ -1,0 +1,81 @@
+/// Decoding what Jellyfin sends, and picking artwork from it.
+namespace bloodfin.api
+
+priv fn read(body: str) -> Item { parse<Item>(std.bytes.of_str(body)) ?? Item { id: "unreadable" } }
+
+priv fn named(art: Option<ImageRef>) -> str {
+    if art is .Some(x) { "${x.item}/${x.kind}/${x.tag}" } else { "none" }
+}
+
+test "null, missing and unknown item fields decode" {
+    let bare = read(r#"{"Id":"i"}"#)
+    let nulls = read(r#"{"Id":"i","Name":null,"Type":null,"Genres":null,"People":null,"RunTimeTicks":null,"ImageTags":null,"BackdropImageTags":null,"UserData":null,"Surprise":{"a":[1]}}"#)
+    for x in [bare, nulls] {
+        assert x.id == "i" && x.title().is_empty() && !x.played() && !x.favorite()
+        assert x.runtime_ms() == 0 && x.position_ms() == 0 && x.progress() == 0.0 && named(x.wide()) == "none"
+    }
+}
+
+test "an item's fields arrive under Jellyfin's names" {
+    let x = read(r#"{"Id":"i","Name":"Film","Type":"Movie","CommunityRating":7,"RunTimeTicks":100000000,"UserData":{"Played":true,"IsFavorite":true,"PlaybackPositionTicks":25000000,"PlayedPercentage":25.0}}"#)
+    assert x.is("Movie") && x.title() == "Film" && x.played() && x.favorite()
+    assert x.runtime_ms() == 10_000 && x.position_ms() == 2_500 && x.progress() == 0.25
+}
+
+test "playback info and sign-in answers tolerate nulls" {
+    let info = parse<PlaybackInfo>(std.bytes.of_str(r#"{"MediaSources":[{"Id":"a","ETag":"e","SupportsDirectPlay":true,"TranscodingUrl":null,"MediaStreams":null}],"PlaySessionId":null}"#))
+    let .Some(got) = info else { assert false; return }
+    let sources = got.media_sources ?? []
+    assert sources.len() == 1 && sources[0].etag == .Some("e") && sources[0].supports_direct_play && sources[0].media_streams.is_none()
+    assert parse<SignedIn>(std.bytes.of_str(r#"{"User":{"Id":"u"}}"#)).is_none()
+    assert parse<Items>(std.bytes.of_str("<html>")).is_none() && parse<Items>([]).is_none()
+}
+
+test "Item.poster borrows the show's for an episode" {
+    let episode = read(r#"{"Id":"e","Type":"Episode","SeriesId":"s","SeriesPrimaryImageTag":"st","ImageTags":{"Primary":"et"}}"#)
+    assert named(episode.poster()) == "s/Primary/st" && named(episode.wide()) == "e/Primary/et"
+    let orphan = read(r#"{"Id":"e","Type":"Episode","SeriesId":"s","ImageTags":{"Primary":"et"}}"#)
+    assert named(orphan.poster()) == "e/Primary/et"
+}
+
+test "Item.wide falls back from thumb to backdrop to poster" {
+    let full = read(r#"{"Id":"m","Type":"Movie","ImageTags":{"Primary":"p","Thumb":"t"},"BackdropImageTags":["b","b2"]}"#)
+    assert named(full.wide()) == "m/Thumb/t" && named(full.backdrop()) == "m/Backdrop/b"
+    assert named(read(r#"{"Id":"m","ImageTags":{"Primary":"p"},"BackdropImageTags":["b"]}"#).wide()) == "m/Backdrop/b"
+    assert named(read(r#"{"Id":"m","ImageTags":{"Primary":"p"},"BackdropImageTags":[]}"#).wide()) == "m/Primary/p"
+    let still = read(r#"{"Id":"e","Type":"Episode","BackdropImageTags":[],"ParentBackdropItemId":"s","ParentBackdropImageTags":["sb"]}"#)
+    assert named(still.wide()) == "s/Backdrop/sb" && named(still.poster()) == "none"
+}
+
+test "Item.episode_code copes with a missing season or number" {
+    assert read(r#"{"IndexNumber":2,"ParentIndexNumber":1}"#).episode_code() == "S1:E2"
+    assert read(r#"{"IndexNumber":2}"#).episode_code() == "Episode 2"
+    assert read(r#"{"ParentIndexNumber":1}"#).episode_code().is_empty()
+}
+
+@derive(std.Json, Copy)
+@std.Json(rename_all: "PascalCase")
+priv struct Asked {
+    start_time_ticks: i64
+    max_streaming_bitrate: u64
+    audio_stream_index: Option<i64> = .None
+    subtitle_stream_index: Option<i64> = .None
+    device_profile: AskedProfile
+}
+
+@derive(std.Json, Copy)
+@std.Json(rename_all: "PascalCase")
+priv struct AskedProfile { max_static_bitrate: u64 }
+
+test "playback_request is valid JSON with only the chosen tracks" {
+    let plain = std.json.decode<Asked>(playback_request(8_000_000, 1_500, .None, .None))?
+    assert plain.start_time_ticks == 15_000_000 && plain.max_streaming_bitrate == 8_000_000 && plain.device_profile.max_static_bitrate == 8_000_000
+    assert plain.audio_stream_index.is_none() && plain.subtitle_stream_index.is_none()
+    let chosen = std.json.decode<Asked>(playback_request(8_000_000, 0, .Some(2), .Some(-1)))?
+    assert chosen.audio_stream_index == .Some(2) && chosen.subtitle_stream_index == .Some(-1)
+}
+
+test "authorization names the token only once there is one" {
+    assert !authorization("d", "").contains("Token")
+    assert authorization("d", "t").ends_with(r#"DeviceId="d", Version="0.1.0", Token="t""#)
+}

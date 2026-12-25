@@ -1,0 +1,280 @@
+/// The parts of Jellyfin's HTTP API that BloodFin uses.
+namespace bloodfin.api
+
+pub const VERSION: str = "0.1.0"
+pub const TICKS_PER_MS: i64 = 10_000
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct ServerInfo {
+    pub id: str = ""
+    pub server_name: str = ""
+    pub version: str = ""
+}
+
+/// A server's answer to LAN discovery.
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct Found {
+    pub address: str = ""
+    pub id: str = ""
+    pub name: str = ""
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct User {
+    pub id: str = ""
+    pub name: str = ""
+    pub primary_image_tag: Option<str> = .None
+    pub has_password: Option<bool> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct SignedIn {
+    pub user: User
+    pub access_token: str
+    pub server_id: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct QuickConnect {
+    pub secret: str = ""
+    pub code: str = ""
+    pub authenticated: bool = false
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct ImageTags {
+    pub primary: Option<str> = .None
+    pub thumb: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct UserData {
+    pub played: bool = false
+    pub is_favorite: bool = false
+    pub playback_position_ticks: i64 = 0
+    pub played_percentage: Option<f64> = .None
+    pub unplayed_item_count: Option<i64> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct Person {
+    pub name: Option<str> = .None
+    @std.Json(rename: "Type") pub kind: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct Item {
+    pub id: str = ""
+    pub name: Option<str> = .None
+    @std.Json(rename: "Type") pub kind: Option<str> = .None
+    pub collection_type: Option<str> = .None
+    pub overview: Option<str> = .None
+    pub genres: Option<Vec<str>> = .None
+    pub people: Option<Vec<Person>> = .None
+    pub official_rating: Option<str> = .None
+    pub community_rating: Option<f64> = .None
+    pub production_year: Option<i64> = .None
+    pub run_time_ticks: Option<i64> = .None
+    pub index_number: Option<i64> = .None
+    pub parent_index_number: Option<i64> = .None
+    pub series_id: Option<str> = .None
+    pub series_name: Option<str> = .None
+    pub season_id: Option<str> = .None
+    pub image_tags: Option<ImageTags> = .None
+    pub backdrop_image_tags: Option<Vec<str>> = .None
+    pub parent_backdrop_item_id: Option<str> = .None
+    pub parent_backdrop_image_tags: Option<Vec<str>> = .None
+    pub series_primary_image_tag: Option<str> = .None
+    pub user_data: Option<UserData> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct Items {
+    pub items: Vec<Item> = []
+    pub total_record_count: i64 = 0
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct Stream {
+    pub index: i64 = -1
+    @std.Json(rename: "Type") pub kind: Option<str> = .None
+    pub display_title: Option<str> = .None
+    pub is_external: bool = false
+    pub delivery_method: Option<str> = .None
+    pub delivery_url: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct Source {
+    pub id: Option<str> = .None
+    @std.Json(rename: "ETag") pub etag: Option<str> = .None
+    pub supports_direct_play: bool = false
+    pub transcoding_url: Option<str> = .None
+    pub run_time_ticks: Option<i64> = .None
+    pub default_audio_stream_index: Option<i64> = .None
+    pub default_subtitle_stream_index: Option<i64> = .None
+    pub media_streams: Option<Vec<Stream>> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct PlaybackInfo {
+    pub media_sources: Option<Vec<Source>> = .None
+    pub play_session_id: Option<str> = .None
+    pub error_code: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct Segment {
+    @std.Json(rename: "Type") pub kind: str = ""
+    pub start_ticks: i64 = 0
+    pub end_ticks: i64 = 0
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct Segments { pub items: Vec<Segment> = [] }
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct Login {
+    pub username: str
+    pub pw: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct QuickLogin { pub secret: str }
+
+/// Body of the playback start, progress and stop reports.
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct Report {
+    pub item_id: str
+    pub media_source_id: str
+    pub play_session_id: str
+    pub position_ticks: i64
+    pub is_paused: bool
+    pub is_muted: bool
+    pub volume_level: i64
+    pub play_method: str
+    pub audio_stream_index: Option<i64>
+    pub subtitle_stream_index: Option<i64>
+    pub can_seek: bool = true
+}
+
+/// Decodes a response, `.None` when it isn't the expected JSON.
+pub fn parse<T: std.Json>(body: [u8]) -> Option<T> {
+    try { .Some(std.json.decode_bytes<T>(body)?) } catch { std.json.Bad { .. } => .None }
+}
+
+/// The `Authorization` value naming this app and device. `token` is empty before sign-in.
+pub fn authorization(device_id: str, token: str) -> str {
+    let s = "MediaBrowser Client=\"BloodFin\", Device=\"Linux\", DeviceId=\"$device_id\", Version=\"$VERSION\""
+    if !token.is_empty() { s.push(", Token=\"$token\"") }
+    s
+}
+
+pub fn escape(text: str) -> str {
+    let out = ""
+    std.url.encode_component(mut out, text)
+    out
+}
+
+/// An image of an item, at whatever size it is asked for.
+pub struct ImageRef {
+    pub item: str
+    pub kind: str
+    pub tag: str
+}
+
+pub fn ImageRef.url(r: ImageRef, base: str, w: u32, h: u32) -> str {
+    "$base/Items/${r.item}/Images/${r.kind}?fillWidth=$w&fillHeight=$h&quality=90&format=Jpg&tag=${escape(r.tag)}"
+}
+
+pub fn Item.title(i: Item) -> str { i.name.clone() ?? "" }
+pub fn Item.is(i: Item, kind: str) -> bool { (i.kind.clone() ?? "") == kind }
+pub fn Item.position_ms(i: Item) -> i64 {
+    if i.user_data is .Some(d) { d.playback_position_ticks / TICKS_PER_MS } else { 0 }
+}
+pub fn Item.runtime_ms(i: Item) -> i64 { (i.run_time_ticks ?? 0) / TICKS_PER_MS }
+pub fn Item.played(i: Item) -> bool { if i.user_data is .Some(d) { d.played } else { false } }
+pub fn Item.favorite(i: Item) -> bool { if i.user_data is .Some(d) { d.is_favorite } else { false } }
+
+/// How far through the item the user is, from 0 to 1.
+pub fn Item.progress(i: Item) -> f32 {
+    let total = i.runtime_ms()
+    if total <= 0 { return 0.0 }
+    (i.position_ms().to_f64() / total.to_f64()).to_f32()
+}
+
+/// "S1:E2" for an episode.
+pub fn Item.episode_code(i: Item) -> str {
+    let .Some(episode) = i.index_number else { return "" }
+    if i.parent_index_number is .Some(season) { "S$season:E$episode" } else { "Episode $episode" }
+}
+
+priv fn first_tag(tags: Option<Vec<str>>) -> Option<str> {
+    if tags is .Some(list) && !list.is_empty() { .Some(list[0].clone()) } else { .None }
+}
+
+priv fn Item.own_primary(i: Item) -> Option<ImageRef> {
+    if i.image_tags is .Some(tags) && tags.primary is .Some(tag) {
+        return .Some(ImageRef { item: i.id.clone(), kind: "Primary", tag: tag.clone() })
+    }
+    .None
+}
+
+/// Portrait artwork; an episode borrows its show's.
+pub fn Item.poster(i: Item) -> Option<ImageRef> {
+    if i.is("Episode") && i.series_id is .Some(series) && i.series_primary_image_tag is .Some(tag) {
+        return .Some(ImageRef { item: series.clone(), kind: "Primary", tag: tag.clone() })
+    }
+    i.own_primary()
+}
+
+pub fn Item.backdrop(i: Item) -> Option<ImageRef> {
+    if first_tag(i.backdrop_image_tags) is .Some(tag) {
+        return .Some(ImageRef { item: i.id.clone(), kind: "Backdrop", tag: tag.clone() })
+    }
+    if i.parent_backdrop_item_id is .Some(parent) && first_tag(i.parent_backdrop_image_tags) is .Some(tag) {
+        return .Some(ImageRef { item: parent.clone(), kind: "Backdrop", tag: tag.clone() })
+    }
+    .None
+}
+
+/// Wide artwork for a card.
+pub fn Item.wide(i: Item) -> Option<ImageRef> {
+    if i.is("Episode") && i.own_primary() is .Some(still) { return .Some(still.clone()) }
+    if i.image_tags is .Some(tags) && tags.thumb is .Some(tag) {
+        return .Some(ImageRef { item: i.id.clone(), kind: "Thumb", tag: tag.clone() })
+    }
+    if i.backdrop() is .Some(back) { return .Some(back.clone()) }
+    i.own_primary()
+}
+
+/// What mpv can play, so the server only converts when `max_bitrate` demands it.
+pub fn playback_request(max_bitrate: u64, start_ms: i64, audio: Option<i64>, subtitle: Option<i64>) -> str {
+    let out = "{\"AutoOpenLiveStream\":true,\"StartTimeTicks\":${start_ms * TICKS_PER_MS},\"MaxStreamingBitrate\":$max_bitrate"
+    if audio is .Some(index) { out.push(",\"AudioStreamIndex\":$index") }
+    if subtitle is .Some(index) { out.push(",\"SubtitleStreamIndex\":$index") }
+    out.push(",\"DeviceProfile\":{\"Name\":\"BloodFin\",\"MaxStreamingBitrate\":$max_bitrate,\"MaxStaticBitrate\":$max_bitrate,")
+    out.push(PROFILE)
+    out.push("}}")
+    out
+}
+
+priv const PROFILE: str = r#""DirectPlayProfiles":[{"Type":"Video"},{"Type":"Audio"}],"TranscodingProfiles":[{"Type":"Video","Context":"Streaming","Protocol":"hls","Container":"ts","VideoCodec":"h264,hevc","AudioCodec":"aac,ac3,eac3,mp3","MaxAudioChannels":"6","MinSegments":1,"BreakOnNonKeyFrames":true}],"SubtitleProfiles":[{"Format":"srt","Method":"External"},{"Format":"subrip","Method":"External"},{"Format":"ass","Method":"External"},{"Format":"ssa","Method":"External"},{"Format":"vtt","Method":"External"},{"Format":"srt","Method":"Embed"},{"Format":"subrip","Method":"Embed"},{"Format":"ass","Method":"Embed"},{"Format":"ssa","Method":"Embed"},{"Format":"vtt","Method":"Embed"},{"Format":"pgssub","Method":"Embed"},{"Format":"dvdsub","Method":"Embed"},{"Format":"dvbsub","Method":"Embed"}]"#

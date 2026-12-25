@@ -1,0 +1,325 @@
+/// Accounts: adding servers, signing in and out, and switching.
+namespace bloodfin
+
+pub const REQUEST_MS: u32 = 30_000
+priv const PROBE_MS: u32 = 8_000
+priv const QUICK_POLL_MS: u64 = 3_000
+
+pub fn State.get(mut s: State, tag: Tag, path: str) { s.send(tag, "GET", path, "") }
+
+/// Sends a request to the signed-in server.
+pub fn State.send(mut s: State, tag: Tag, method: str, path: str, body: str) {
+    s.push(.Http {
+        era: s.era, tag, method: method.clone(), url: "${s.session.url}$path"
+        auth: bloodfin.api.authorization(s.session.device, s.session.token)
+        body: body.clone(), timeout_ms: REQUEST_MS
+    })
+}
+
+/// Sends a request to the server being signed in to.
+priv fn State.send_form(mut s: State, tag: Tag, method: str, path: str, body: str) {
+    s.push(.Http {
+        era: s.era, tag, method: method.clone(), url: "${s.form.url}$path"
+        auth: bloodfin.api.authorization(s.form.device, "")
+        body: body.clone(), timeout_ms: REQUEST_MS
+    })
+}
+
+/// Resumes the last account, or asks for one.
+pub fn State.start(mut s: State) {
+    let server = s.saved.last_server.clone()
+    let user = s.saved.last_user.clone()
+    if s.saved.servers.is_empty() { s.add_server() } else if user.is_empty() { s.screen = .Accounts } else { s.switch_to(server, user) }
+}
+
+pub fn State.switch_to(mut s: State, server: str, user: str) {
+    let .Some(at) = s.saved.server(server) else { s.screen = .Accounts; return }
+    let .Some(who) = s.saved.servers[at].user(user) else { s.screen = .Accounts; return }
+    s.leave_session()
+    let entry = s.saved.servers[at].clone()
+    let account = entry.users[who].clone()
+    s.session = Session {
+        server: entry.id.clone(), server_name: entry.name.clone(), url: entry.url.clone()
+        user: account.id.clone(), user_name: account.name.clone(), image_tag: account.image_tag.clone()
+        device: account.device_id.clone()
+    }
+    s.screen = .Starting
+    s.push(.TokenLoad { server: server.clone(), user: user.clone() })
+}
+
+/// The keyring's answer for the account being resumed.
+pub fn State.on_token(mut s: State, status: i64, token: str) {
+    if !(s.screen is .Starting) { return }
+    if status == 1 && !token.is_empty() {
+        s.session.token = token.clone()
+        s.enter_session()
+        return
+    }
+    let reason = if status < 0 { "The system keyring isn't available, so please sign in again." } else { "" }
+    s.ask_sign_in(reason)
+}
+
+priv fn State.enter_session(mut s: State) {
+    s.screen = .Main
+    s.saved.last_server = s.session.server.clone()
+    s.saved.last_user = s.session.user.clone()
+    s.push(.Save)
+    s.go_home()
+    s.get(.Views, "/UserViews?userId=${s.session.user}")
+}
+
+/// Drops everything that belongs to the current account.
+priv fn State.leave_session(mut s: State) {
+    s.stop_playback()
+    s.era += 1
+    s.session = Session {}
+    s.form = Form {}
+    s.views = []
+    s.pages = []
+    s.menu = .None
+    s.notice = ""
+}
+
+pub fn State.show_accounts(mut s: State) {
+    s.leave_session()
+    s.saved.last_server = ""
+    s.saved.last_user = ""
+    s.push(.Save)
+    if s.saved.servers.is_empty() { s.add_server() } else { s.screen = .Accounts }
+}
+
+/// The current account has no usable token any more.
+pub fn State.ask_sign_in(mut s: State, reason: str) {
+    let old = s.session.clone()
+    s.leave_session()
+    s.open_sign_in(old.server, old.server_name, old.url)
+    s.form.username = old.user_name.clone()
+    s.form.error = reason.clone()
+}
+
+pub fn State.expired(mut s: State) {
+    s.push(.TokenClear { server: s.session.server.clone(), user: s.session.user.clone() })
+    s.ask_sign_in("Your sign-in has expired. Please sign in again.")
+}
+
+pub fn State.sign_out(mut s: State, server: str, user: str) {
+    let current = s.session.server == server && s.session.user == user && s.screen is .Main
+    s.push(.TokenClear { server: server.clone(), user: user.clone() })
+    if current {
+        // stop reports have to go out while the token still works.
+        s.stop_playback()
+        s.send(.Ignore, "POST", "/Sessions/Logout", "")
+    }
+    s.saved.remove_user(server, user)
+    if current { s.show_accounts() } else if s.saved.servers.is_empty() { s.add_server() }
+    s.push(.Save)
+}
+
+/// The identity of an input on one of the centred forms.
+pub fn form_field(form: str, field: str) -> ui.Id { ui.key("app").child(form).child("middle").child("form").child(field) }
+
+// adding a server
+
+pub fn State.add_server(mut s: State) {
+    s.leave_session()
+    s.screen = .AddServer
+    s.focus = form_field("add", "address")
+    s.form.searching = true
+    s.push(.Discover)
+}
+
+pub fn State.on_found(mut s: State, body: [u8]) {
+    let .Some(server) = bloodfin.api.parse<bloodfin.api.Found>(body) else { return }
+    if server.address.is_empty() { return }
+    for old in s.form.found {
+        if old.id == server.id { return }
+    }
+    s.form.found.push(move server)
+}
+
+/// The addresses worth trying for what the user typed, best first.
+pub fn candidates(typed: str) -> Vec<str> {
+    let text = "${typed.trim()}"
+    while text.ends_with("/") { text = text[0..text.len() - 1] }
+    if text.is_empty() || text.contains(" ") { return [] }
+    if text.starts_with("http://") || text.starts_with("https://") { return [text.clone()] }
+    if text.contains("://") { return [] }
+    let host_end = text.find("/") ?? text.len()
+    let host = text[0..host_end]
+    let colon = host.rfind(":") ?? host.len()
+    let has_port = colon < host.len() && !host[colon..].contains("]")
+    if has_port { return ["https://$text", "http://$text"] }
+    let rest = text[host_end..]
+    ["https://$text", "https://$host:8920$rest", "http://$text", "http://$host:8096$rest"]
+}
+
+pub fn State.connect(mut s: State, typed: str) {
+    if s.form.busy { return }
+    let urls = candidates(typed)
+    if urls.is_empty() {
+        s.form.error = "Enter your server's address, such as jellyfin.example.com or 192.168.1.10:8096."
+        return
+    }
+    s.form.error = ""
+    s.form.busy = true
+    s.form.probes = []
+    // answers to an earlier attempt must not land in this one.
+    s.era += 1
+    for url in urls {
+        let at = s.form.probes.len()
+        s.form.probes.push(Probe { url: url.clone() })
+        s.push(.Http {
+            era: s.era, tag: .Probe { at }, method: "GET", url: "$url$INFO_PATH", auth: "", body: "", timeout_ms: PROBE_MS
+        })
+    }
+}
+
+priv const INFO_PATH: str = "/System/Info/Public"
+
+priv fn State.on_probe(mut s: State, at: u64, status: i64, final_url: str, body: [u8]) {
+    if at >= s.form.probes.len() || !s.form.busy { return }
+    s.form.probes[at].state = .Failed
+    if status == 200 && bloodfin.api.parse<bloodfin.api.ServerInfo>(body) is .Some(info) && !info.id.is_empty() {
+        s.form.probes[at].state = .Answered
+        s.form.probes[at].info = info.clone()
+        // a redirect tells us the address the server wants to be known by.
+        if final_url.ends_with(INFO_PATH) {
+            s.form.probes[at].url = final_url[0..final_url.len() - INFO_PATH.len()].clone()
+        }
+    }
+    // an encrypted address wins over a plain one, so wait for the better candidates.
+    for probe in s.form.probes.clone() {
+        match probe.state {
+            .Waiting => return
+            .Failed => {}
+            .Answered => {
+                s.saved_or_new(probe.info, probe.url)
+                return
+            }
+        }
+    }
+    s.form.busy = false
+    s.form.error = if s.form.probes.len() == 1 && status != 200 { failure_text(status) } else { "No Jellyfin server answered at that address." }
+}
+
+priv fn State.saved_or_new(mut s: State, info: bloodfin.api.ServerInfo, url: str) {
+    if s.saved.server(info.id) is .Some(at) {
+        s.saved.servers[at].url = url.clone()
+        s.push(.Save)
+    }
+    let name = if info.server_name.is_empty() { "Jellyfin" } else { info.server_name.clone() }
+    s.era += 1
+    s.open_sign_in(info.id, name, url)
+}
+
+/// What went wrong with a request, in words for the user.
+pub fn failure_text(status: i64) -> str {
+    match status {
+        -6 => "That address doesn't exist."
+        -7 => "The server refused the connection."
+        -28 => "The server took too long to answer."
+        -35 => "Couldn't make a secure connection to the server."
+        -60 => "The server's certificate isn't trusted."
+        _ => if status < 0 { "Couldn't reach the server." } else if status == 403 { "You don't have permission to do that." } else {
+            "The server couldn't answer that (error $status)."
+        }
+    }
+}
+
+// signing in
+
+pub fn State.open_sign_in(mut s: State, server: str, name: str, url: str) {
+    s.screen = .SignIn
+    s.focus = form_field("sign-in", "username")
+    let device = std.mem.replace(mut s.new_device, "")
+    s.form = Form { server: server.clone(), server_name: name.clone(), url: url.clone(), device: move device }
+    s.send_form(.PublicUsers, "GET", "/Users/Public", "")
+    s.send_form(.QuickEnabled, "GET", "/QuickConnect/Enabled", "")
+}
+
+pub fn State.sign_in(mut s: State) {
+    if s.form.busy { return }
+    if s.form.username.trim().is_empty() {
+        s.form.error = "Enter your username."
+        return
+    }
+    s.form.busy = true
+    s.form.error = ""
+    let body = std.json.encode(bloodfin.api.Login { username: s.form.username.trim(), pw: s.form.password.clone() })
+    s.send_form(.SignIn, "POST", "/Users/AuthenticateByName", body)
+}
+
+pub fn State.start_quick_connect(mut s: State) {
+    s.form.error = ""
+    s.send_form(.QuickStart, "POST", "/QuickConnect/Initiate", "")
+}
+
+pub fn State.cancel_quick_connect(mut s: State) {
+    s.form.quick_secret = ""
+    s.form.quick_code = ""
+}
+
+/// Asks whether the shown Quick Connect code has been approved yet.
+pub fn State.poll_quick_connect(mut s: State) {
+    if s.form.quick_secret.is_empty() || s.form.busy || s.now_ms < s.form.quick_next_ms { return }
+    s.form.quick_next_ms = s.now_ms + QUICK_POLL_MS
+    s.send_form(.QuickPoll, "GET", "/QuickConnect/Connect?secret=${bloodfin.api.escape(s.form.quick_secret)}", "")
+}
+
+priv fn State.on_signed_in(mut s: State, status: i64, body: [u8]) {
+    s.form.busy = false
+    let .Some(done) = (if status == 200 { bloodfin.api.parse<bloodfin.api.SignedIn>(body) } else { Option<bloodfin.api.SignedIn>.None }) else {
+        s.cancel_quick_connect()
+        s.form.error = if status == 401 { "That username or password isn't right." } else { failure_text(status) }
+        return
+    }
+    let server = if s.form.server.is_empty() { done.server_id.clone() ?? "" } else { s.form.server.clone() }
+    let account = Account {
+        id: done.user.id.clone(), name: done.user.name.clone(), image_tag: done.user.primary_image_tag.clone() ?? ""
+        device_id: s.form.device.clone()
+    }
+    let session = Session {
+        server: server.clone(), server_name: s.form.server_name.clone(), url: s.form.url.clone()
+        user: account.id.clone(), user_name: account.name.clone(), image_tag: account.image_tag.clone()
+        device: account.device_id.clone(), token: done.access_token.clone()
+    }
+    let at = s.saved.put_server(server, s.form.server_name, s.form.url)
+    s.saved.put_user(at, move account)
+    s.push(.TokenSave { server: server.clone(), user: session.user.clone(), token: session.token.clone() })
+    s.era += 1
+    s.form = Form {}
+    s.session = move session
+    s.enter_session()
+}
+
+/// Answers for the add-server and sign-in screens. False when `tag` is for someone else.
+pub fn State.on_form_answer(mut s: State, tag: Tag, status: i64, final_url: str, body: [u8]) -> bool {
+    match tag {
+        .Probe { at } => s.on_probe(at, status, final_url, body)
+        .PublicUsers => {
+            if status == 200 { s.form.users = bloodfin.api.parse<Vec<bloodfin.api.User>>(body) ?? [] }
+        }
+        .QuickEnabled => { s.form.quick_available = status == 200 && (bloodfin.api.parse<bool>(body) ?? false) }
+        .QuickStart => {
+            if bloodfin.api.parse<bloodfin.api.QuickConnect>(body) is .Some(quick) && status == 200 && !quick.code.is_empty() {
+                s.form.quick_secret = quick.secret.clone()
+                s.form.quick_code = quick.code.clone()
+                s.form.quick_next_ms = s.now_ms + QUICK_POLL_MS
+            } else { s.form.error = "Quick Connect isn't available on this server right now." }
+        }
+        .QuickPoll => {
+            if s.form.quick_secret.is_empty() { return true }
+            if status == 404 {
+                s.cancel_quick_connect()
+                s.form.error = "That code has expired. Start Quick Connect again for a new one."
+            } else if status == 200 && bloodfin.api.parse<bloodfin.api.QuickConnect>(body) is .Some(quick) && quick.authenticated {
+                s.form.busy = true
+                let login = std.json.encode(bloodfin.api.QuickLogin { secret: s.form.quick_secret.clone() })
+                s.send_form(.SignIn, "POST", "/Users/AuthenticateWithQuickConnect", login)
+            }
+        }
+        .SignIn => s.on_signed_in(status, body)
+        _ => return false
+    }
+    true
+}
