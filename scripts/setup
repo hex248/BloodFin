@@ -1,0 +1,37 @@
+#!/bin/sh
+# fetches the pinned third-party sources bloodfin builds against. safe to run again.
+set -eu
+
+blood_version=0.0.22
+blood_sha=ea5e116076cce0174282de8d9c7b2ba24ef6f4e2511085ef8c5291ae9c4f0fcb
+wgpu_version=v29.0.1.1
+wgpu_sha=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+fetch() {
+    curl -fsSL "$1" -o "$2"
+    echo "$3  $2" | sha256sum -c --quiet -
+}
+
+fetch "https://github.com/gfx-rs/wgpu-native/releases/download/$wgpu_version/wgpu-linux-x86_64-release.zip" "$tmp/wgpu.zip" "$wgpu_sha"
+rm -rf "$root/.deps/wgpu"
+mkdir -p "$root/.deps/wgpu"
+unzip -qo "$tmp/wgpu.zip" -d "$root/.deps/wgpu"
+
+# blood's ui package needs a small patch, so it is unpacked here instead of being fetched by blood.
+fetch "https://codeload.github.com/anomalyco/blood/tar.gz/refs/tags/v$blood_version" "$tmp/blood.tar.gz" "$blood_sha"
+mkdir "$tmp/blood"
+tar xzf "$tmp/blood.tar.gz" -C "$tmp/blood" --strip-components=1
+rm -rf "$root/pkg"
+mkdir "$root/pkg"
+cp -r "$tmp/blood/pkg/ui" "$tmp/blood/pkg/abi" "$tmp/blood/pkg/image" "$tmp/blood/pkg/verify" "$root/pkg/"
+cp "$tmp/blood/LICENSE" "$root/pkg/LICENSE"
+for patch in "$root"/patches/*.patch; do
+    patch -d "$root" -p1 --quiet < "$patch"
+done
+
+blood toolchain install "$blood_version"
+echo "ready: run scripts/build"

@@ -1,0 +1,4 @@
+.blood/
+.deps/
+build/
+pkg/

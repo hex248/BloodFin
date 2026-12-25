@@ -1,0 +1,4 @@
+#!/bin/sh
+# clang for blood's native packages, with the project-local wgpu-native.
+wgpu=$(CDPATH= cd -- "$(dirname -- "$0")/../.deps/wgpu" && pwd)
+exec clang -DUI_LINUX_HAS_WGPU=1 -I"$wgpu/include" -L"$wgpu/lib" -Wl,-rpath,'$ORIGIN' "$@"
