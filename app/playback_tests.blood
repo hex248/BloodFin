@@ -1,0 +1,399 @@
+/// Playing an item from the first request to the last report.
+namespace bloodfin
+
+/// Two hours long, stopped after ten minutes.
+priv const MOVIE: str = r#"{"Id":"m1","Name":"Film","Type":"Movie","RunTimeTicks":72000000000,"UserData":{"PlaybackPositionTicks":6000000000}}"#
+priv const EPISODE: str = r#"{"Id":"e2","Name":"Two","Type":"Episode","SeriesId":"show","RunTimeTicks":18000000000}"#
+priv const NEIGHBOURS: str = r#"{"Items":[{"Id":"e1"},{"Id":"e2"},{"Id":"e3"}]}"#
+/// Jellyfin numbers subtitle files beside the video first.
+priv const DIRECT: str = r#"{"PlaySessionId":"ps","MediaSources":[{"Id":"src","ETag":"tag","SupportsDirectPlay":true,"TranscodingUrl":"/no","DefaultAudioStreamIndex":3,"DefaultSubtitleStreamIndex":5,"MediaStreams":[{"Index":0,"Type":"Subtitle","IsExternal":true,"DeliveryMethod":"External","DeliveryUrl":"/subs/0.srt"},{"Index":1,"Type":"Video"},{"Index":2,"Type":"Audio"},{"Index":3,"Type":"Audio"},{"Index":4,"Type":"Subtitle","DeliveryMethod":"Embed"},{"Index":5,"Type":"Subtitle","DeliveryMethod":"Embed"}]}]}"#
+priv const CONVERTED: str = r#"{"PlaySessionId":"ps","MediaSources":[{"Id":"src","SupportsDirectPlay":false,"TranscodingUrl":"/videos/m1/master.m3u8?x=1","DefaultAudioStreamIndex":1,"MediaStreams":[{"Index":1,"Type":"Audio"},{"Index":2,"Type":"Audio"}]}]}"#
+/// An intro from 1:00 to 2:00, and credits from 28:00 to the end at 30:00.
+priv const SEGMENTS: str = r#"{"Items":[{"Type":"Intro","StartTicks":600000000,"EndTicks":1200000000},{"Type":"Outro","StartTicks":16800000000,"EndTicks":18000000000}]}"#
+
+priv fn read_player_at(mut s: State, status: PlayStatus, position_ms: i64) {
+    s.on_player(PlayerReading {
+        load: s.play.load, status, position_ms, duration_ms: s.play.duration_ms, cached_ms: 0
+        paused: s.play.paused, buffering: false, muted: s.play.muted
+    })
+}
+
+/// Answers for the item being opened, up to the player having its stream.
+priv fn serve(mut s: State, item: str, info: str) {
+    let play = s.play.serial
+    answer(mut s, .PlayItem { play }, 200, item)
+    answer(mut s, .PlaybackInfo { play }, 200, info)
+    s.play.load += 1
+}
+
+priv fn watch(mut s: State, id: str, item: str, info: str) {
+    tell(mut s, .Play { id: id.clone(), from_start: false })
+    serve(mut s, item, info)
+    read_player_at(mut s, .Playing, s.play.position_ms)
+}
+
+/// Watching an episode between two others, with marked intro and credits.
+priv fn watching_episode() -> State {
+    let s = signed_in()
+    watch(mut s, "e2", EPISODE, DIRECT)
+    answer(mut s, .Adjacent { play: s.play.serial }, 200, NEIGHBOURS)
+    answer(mut s, .Segments { play: s.play.serial }, 200, SEGMENTS)
+    s.out = []
+    s
+}
+
+/// "url @start" of every stream handed to the player.
+priv fn loads(s: State) -> str {
+    let out = ""
+    for x in s.out { if x is .Load { url, start_ms, .. } { out.push("$url @$start_ms ") } }
+    out
+}
+
+/// Every property set and command given to mpv.
+priv fn told(s: State) -> str {
+    let out = ""
+    for x in s.out {
+        if x is .Set { name, value } { out.push("$name=$value ") }
+        if x is .Command { words } { out.push("${std.text.join(words, ",")} ") }
+    }
+    out
+}
+
+priv fn stops(s: State) -> u64 { asked(s, "/Sessions/Playing/Stopped") }
+priv fn progresses(s: State) -> u64 { asked(s, "/Sessions/Playing/Progress") }
+priv fn starts(s: State) -> u64 { asked(s, "/Sessions/Playing") - stops(s) - progresses(s) }
+
+test "playing resumes where the user stopped, straight from the file" {
+    let s = signed_in()
+    tell(mut s, .Play { id: "m1", from_start: false })
+    assert s.play.active && s.play.status is .Loading && s.out[0] is .PlayerOpen
+    assert request(s, .PlayItem { play: s.play.serial }).starts_with("https://den/Items/m1?userId=u1 ")
+    answer(mut s, .PlayItem { play: s.play.serial }, 200, MOVIE)
+    let sent = request(s, .PlaybackInfo { play: s.play.serial })
+    assert sent.contains("\"StartTimeTicks\":6000000000,") && !sent.contains("AudioStreamIndex")
+    answer(mut s, .PlaybackInfo { play: s.play.serial }, 200, DIRECT)
+    assert loads(s) == "https://den/Videos/m1/stream?static=true&mediaSourceId=src&playSessionId=ps&tag=tag @600000 "
+    for x in s.out { if x is .Load { auth, .. } { assert auth.starts_with("Authorization: MediaBrowser ") && auth.contains(r#"Token="tok-1""#) } }
+}
+
+test "playing from the start ignores the saved position" {
+    let s = signed_in()
+    tell(mut s, .Play { id: "m1", from_start: true })
+    serve(mut s, MOVIE, DIRECT)
+    assert loads(s).ends_with(" @0 ")
+}
+
+test "a stream the server converts plays from its own address" {
+    let s = signed_in()
+    watch(mut s, "m1", MOVIE, CONVERTED)
+    assert loads(s) == "https://den/videos/m1/master.m3u8?x=1 @600000 "
+    assert asked(s, "POST https://den/Sessions/Playing") == 1 && request(s, .Ignore).contains(r#""PlayMethod":"Transcode""#)
+}
+
+test "the chosen quality limits the bitrate" {
+    let s = signed_in()
+    watch(mut s, "m1", MOVIE, DIRECT)
+    s.out = []
+    tell(mut s, .SetQuality { mbps: 8 })
+    let sent = request(s, .PlaybackInfo { play: s.play.serial })
+    assert sent.contains(r#""MaxStreamingBitrate":8000000,"#) && sent.contains(r#""AudioStreamIndex":3,"#)
+}
+
+test "a show plays its next episode, and says so when there is none" {
+    let s = signed_in()
+    tell(mut s, .Play { id: "show", from_start: false })
+    let play = s.play.serial
+    answer(mut s, .PlayItem { play }, 200, r#"{"Id":"show","Type":"Series"}"#)
+    assert request(s, .PlayNextUp { play }).contains("/Shows/NextUp?userId=u1&seriesId=show&")
+    answer(mut s, .PlayNextUp { play }, 200, "{\"Items\":[$EPISODE]}")
+    assert s.play.item.id == "e2" && request(s, .Adjacent { play }).contains("adjacentTo=e2")
+    answer(mut s, .PlayNextUp { play }, 200, r#"{"Items":[]}"#)
+    assert s.play.status is .Failed && !s.play.error.is_empty()
+}
+
+test "playback that can't start explains itself and never reports" {
+    for info in [r#"{"MediaSources":[]}"#, r#"{"MediaSources":[{"Id":"src"}]}"#, "oops"] {
+        let s = signed_in()
+        tell(mut s, .Play { id: "m1", from_start: false })
+        serve(mut s, MOVIE, info)
+        assert s.play.status is .Failed && !s.play.error.is_empty() && loads(s).is_empty()
+        tell(mut s, .ClosePlayer)
+        assert asked(s, "/Sessions/") == 0
+    }
+}
+
+test "tracks inside the file are numbered without the external subtitle listed first" {
+    let s = signed_in()
+    watch(mut s, "m1", MOVIE, DIRECT)
+    assert told(s) == "aid=2 sid=2 "
+    s.out = []
+    tell(mut s, .PickSubtitle { index: 4 })
+    tell(mut s, .PickSubtitle { index: 4 })
+    assert told(s) == "aid=2 sid=1 "
+    s.out = []
+    tell(mut s, .PickAudio { index: 2 })
+    assert told(s) == "aid=1 sid=1 " && s.play.status is .Playing
+    s.out = []
+    tell(mut s, .PickSubtitle { index: 0 })
+    assert told(s) == "aid=1 sub-add,https://den/subs/0.srt,select "
+    s.out = []
+    tell(mut s, .PickSubtitle { index: -1 })
+    assert told(s) == "aid=1 sid=no "
+}
+
+test "changing the audio of a converted stream asks for a new one from here" {
+    let s = signed_in()
+    watch(mut s, "m1", MOVIE, CONVERTED)
+    read_player_at(mut s, .Playing, 700_000)
+    s.out = []
+    tell(mut s, .PickAudio { index: 2 })
+    let sent = request(s, .PlaybackInfo { play: s.play.serial })
+    assert sent.contains(r#""AudioStreamIndex":2,"#) && sent.contains(r#""StartTimeTicks":7000000000,"#) && told(s).is_empty()
+    answer(mut s, .PlaybackInfo { play: s.play.serial }, 200, CONVERTED)
+    assert stops(s) == 0 && asked(s, "/Videos/ActiveEncodings") == 1 && loads(s).ends_with(" @700000 ")
+    s.play.load += 1
+    read_player_at(mut s, .Playing, 700_000)
+    assert starts(s) == 0 && stops(s) == 0
+}
+
+test "the server hears of a start once, progress every ten seconds, and a stop once" {
+    let s = signed_in()
+    s.now_ms = 1_000
+    watch(mut s, "m1", MOVIE, DIRECT)
+    read_player_at(mut s, .Playing, 601_000)
+    assert starts(s) == 1
+    s.now_ms = 10_999
+    tell(mut s, .Tick)
+    assert progresses(s) == 0
+    s.now_ms = 11_000
+    tell(mut s, .Tick)
+    tell(mut s, .Tick)
+    assert progresses(s) == 1 && request(s, .Ignore).contains(r#""PositionTicks":6010000000,"#)
+    tell(mut s, .ClosePlayer)
+    tell(mut s, .ClosePlayer)
+    assert starts(s) == 1 && stops(s) == 1 && !s.play.active
+}
+
+test "pausing is reported on the next tick and lets the screen sleep" {
+    let s = signed_in()
+    watch(mut s, "m1", MOVIE, DIRECT)
+    s.out = []
+    tell(mut s, .TogglePause)
+    assert told(s) == "pause=yes " && !s.play.paused
+    s.on_player(PlayerReading { load: s.play.load, status: .Playing, position_ms: 0, duration_ms: 0, cached_ms: 0, paused: true, buffering: false, muted: false })
+    let sleeps = false
+    for x in s.out { if x is .Awake { on } && !on { sleeps = true } }
+    assert sleeps && s.play.duration_ms == 7_200_000
+    tell(mut s, .Tick)
+    assert progresses(s) == 1 && request(s, .Ignore).contains(r#""IsPaused":true"#)
+}
+
+test "a player failure stops the report and shows an error once" {
+    let s = signed_in()
+    watch(mut s, "m1", MOVIE, DIRECT)
+    read_player_at(mut s, .Failed, 0)
+    read_player_at(mut s, .Failed, 0)
+    assert s.play.status is .Failed && s.play.active && stops(s) == 1
+}
+
+test "the end of an episode starts the next from its beginning" {
+    let s = watching_episode()
+    read_player_at(mut s, .Ended, 0)
+    assert stops(s) == 1 && request(s, .Ignore).contains(r#""PositionTicks":18000000000,"#)
+    assert request(s, .PlayItem { play: s.play.serial }).contains("/Items/e3?")
+    serve(mut s, r#"{"Id":"e3","Type":"Episode","RunTimeTicks":18000000000,"UserData":{"PlaybackPositionTicks":6000000000}}"#, DIRECT)
+    assert loads(s).ends_with(" @0 ")
+}
+
+test "the end closes the player without autoplay or without a next item" {
+    let s = watching_episode()
+    s.saved.settings.autoplay_next = false
+    s.fullscreen = true
+    read_player_at(mut s, .Ended, 0)
+    assert !s.play.active && stops(s) == 1 && asked(s, "/Items/e3") == 0
+    tell(mut s, .Player)
+    assert !s.fullscreen
+    let film = signed_in()
+    watch(mut film, "m1", MOVIE, DIRECT)
+    read_player_at(mut film, .Ended, 0)
+    assert !film.play.active
+}
+
+test "a playlist plays in order from the chosen item" {
+    let s = signed_in()
+    tell(mut s, .OpenItem { id: "list", name: "List", kind: "Playlist" })
+    let page = s.serial
+    answer(mut s, .Detail { page }, 200, r#"{"Id":"list","Type":"Playlist"}"#)
+    answer(mut s, .PageItems { page }, 200, NEIGHBOURS)
+    tell(mut s, .PlayAll { from: 3 })
+    assert !s.play.active
+    tell(mut s, .PlayAll { from: 1 })
+    serve(mut s, EPISODE, DIRECT)
+    read_player_at(mut s, .Playing, 0)
+    assert s.has_next() && s.has_previous() && request(s, .Adjacent { play: s.play.serial }).is_empty()
+    tell(mut s, .PlayPrevious)
+    assert request(s, .PlayItem { play: s.play.serial }).contains("/Items/e1?") && !s.has_previous()
+    tell(mut s, .PlayNext)
+    tell(mut s, .PlayNext)
+    assert request(s, .PlayItem { play: s.play.serial }).contains("/Items/e3?") && !s.has_next()
+    serve(mut s, EPISODE, DIRECT)
+    read_player_at(mut s, .Playing, 0)
+    read_player_at(mut s, .Ended, 0)
+    assert !s.play.active
+}
+
+test "an intro can be skipped until its last second" {
+    let s = watching_episode()
+    for (ms, inside) in [(59_999i64, false), (60_000, true), (118_999, true), (119_000, false)] {
+        read_player_at(mut s, .Playing, ms)
+        assert s.skippable().is_some() == inside
+    }
+    assert told(s).is_empty()
+    read_player_at(mut s, .Playing, 70_000)
+    tell(mut s, .SkipSegment)
+    assert told(s) == "seek,120.000,absolute "
+}
+
+test "automatic skipping leaves an intro alone after seeking back into it" {
+    let s = watching_episode()
+    s.saved.settings.skip = .Auto
+    read_player_at(mut s, .Playing, 60_500)
+    assert told(s) == "seek,120.000,absolute " && s.play.position_ms == 120_000
+    s.out = []
+    read_player_at(mut s, .Playing, 120_000)
+    read_player_at(mut s, .Playing, 80_000)
+    assert told(s).is_empty() && s.skippable() is .Some(_)
+}
+
+test "credits offer the next episode, or can be skipped when it is the last" {
+    let s = watching_episode()
+    read_player_at(mut s, .Playing, 1_679_999)
+    assert !s.offers_next()
+    read_player_at(mut s, .Playing, 1_680_000)
+    assert s.offers_next() && s.skippable().is_none()
+    tell(mut s, .KeepWatching)
+    assert !s.offers_next()
+    s.play.next = .None
+    assert s.skippable() is .Some(credits) && credits.kind == "Outro"
+}
+
+test "without marked credits the next episode is offered near the end" {
+    let s = watching_episode()
+    s.play.segments = []
+    read_player_at(mut s, .Playing, 1_769_999)
+    assert !s.offers_next()
+    read_player_at(mut s, .Playing, 1_770_000)
+    assert s.offers_next()
+    s.play.duration_ms = 60_000
+    s.play.position_ms = 59_000
+    assert !s.offers_next()
+}
+
+test "seeking stays inside the film" {
+    let s = signed_in()
+    watch(mut s, "m1", MOVIE, DIRECT)
+    s.out = []
+    tell(mut s, .SeekBy { ms: -700_000 })
+    tell(mut s, .SeekBy { ms: 10_050 })
+    tell(mut s, .SeekBy { ms: 9_000_000 })
+    tell(mut s, .Scrub { at: 0.25, done: false })
+    assert told(s) == "seek,0.000,absolute seek,10.050,absolute seek,7199.000,absolute "
+    tell(mut s, .Scrub { at: 0.25, done: true })
+    assert s.play.position_ms == 1_800_000 && s.play.scrub.is_none()
+    s.play.status = .Loading
+    s.out = []
+    s.seek_to(5_000)
+    assert s.out.is_empty() && s.play.position_ms == 1_800_000
+}
+
+test "news about an earlier item or stream is ignored" {
+    let s = signed_in()
+    watch(mut s, "m1", MOVIE, DIRECT)
+    let old = s.play.serial
+    tell(mut s, .Play { id: "e2", from_start: false })
+    s.out = []
+    answer(mut s, .PlayItem { play: old }, 200, MOVIE)
+    answer(mut s, .PlaybackInfo { play: old }, 500, "")
+    answer(mut s, .Segments { play: old }, 200, SEGMENTS)
+    read_player_at(mut s, .Ended, 0)
+    assert s.play.status is .Loading && s.play.item.id.is_empty() && s.play.segments.is_empty() && s.out.is_empty()
+    serve(mut s, EPISODE, DIRECT)
+    s.play.load = 7
+    s.on_player(PlayerReading { load: 6, status: .Ended, position_ms: 0, duration_ms: 0, cached_ms: 0, paused: false, buffering: false, muted: false })
+    assert s.play.status is .Loading && s.play.active
+    tell(mut s, .ClosePlayer)
+    s.out = []
+    answer(mut s, .PlaybackInfo { play: s.serial }, 200, DIRECT)
+    assert s.out.is_empty() && !s.play.active
+}
+
+test "volume stays between silent and full, and turning it up unmutes" {
+    let s = signed_in()
+    watch(mut s, "m1", MOVIE, DIRECT)
+    s.play.muted = true
+    s.out = []
+    tell(mut s, .Volume { by: 5 })
+    tell(mut s, .SetVolume { at: -0.5 })
+    assert told(s) == "volume=100 mute=no volume=0 " && s.saved.settings.volume == 0
+}
+
+test "escape closes the panel, then full screen, then the player" {
+    let s = signed_in()
+    watch(mut s, "m1", MOVIE, DIRECT)
+    tell(mut s, .ToggleFullscreen)
+    tell(mut s, .OpenPanel { panel: .Audio })
+    tell(mut s, .Escape)
+    assert s.play.panel is .None && s.fullscreen
+    tell(mut s, .Escape)
+    assert !s.fullscreen && s.play.active
+    tell(mut s, .Escape)
+    assert !s.play.active && s.pages.len() == 1
+}
+
+test "changing a converted stream ignores the old one until the new one plays" {
+    let s = signed_in()
+    watch(mut s, "m1", MOVIE, CONVERTED)
+    let old = s.play.load
+    s.out = []
+    tell(mut s, .PickAudio { index: 2 })
+    s.on_player(PlayerReading { load: old, status: .Playing, position_ms: 601_000, duration_ms: 0, cached_ms: 0, paused: false, buffering: false, muted: false })
+    assert s.play.status is .Loading && starts(s) == 0
+    answer(mut s, .PlaybackInfo { play: s.play.serial }, 200, CONVERTED)
+    s.play.load = old + 1
+    read_player_at(mut s, .Playing, 601_000)
+    // the server ends the old conversion, and keeps the session.
+    assert stops(s) == 0 && starts(s) == 0 && progresses(s) == 1 && asked(s, "DELETE https://den/Videos/ActiveEncodings") == 1
+}
+
+test "a stream that can't be changed stops for good" {
+    let s = signed_in()
+    watch(mut s, "m1", MOVIE, CONVERTED)
+    s.out = []
+    tell(mut s, .PickAudio { index: 2 })
+    answer(mut s, .PlaybackInfo { play: s.play.serial }, 500, "")
+    assert s.play.status is .Failed && !s.play.error.is_empty() && stops(s) == 1 && told(s).contains("stop")
+}
+
+test "seeking works without a known length" {
+    let s = signed_in()
+    watch(mut s, "m1", MOVIE, DIRECT)
+    s.play.duration_ms = 0
+    tell(mut s, .SeekBy { ms: 10_000 })
+    assert s.play.position_ms == 610_000
+}
+
+test "subtitles on another server are refused, because mpv would send them the token" {
+    let s = signed_in()
+    watch(mut s, "m1", MOVIE, DIRECT.replace("/subs/0.srt", "https://elsewhere/0.srt"))
+    s.out = []
+    tell(mut s, .PickSubtitle { index: 0 })
+    assert !told(s).contains("elsewhere") && told(s).contains("sid=no") && !s.notice.is_empty()
+}
+
+test "a converted stream with its own key gets no authorization header" {
+    let s = signed_in()
+    watch(mut s, "m1", MOVIE, CONVERTED.replace("?x=1", "?ApiKey=k"))
+    let seen = false
+    for x in s.out { if x is .Load { auth, .. } { seen = true; assert auth.is_empty() } }
+    assert seen
+}

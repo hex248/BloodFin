@@ -1,0 +1,480 @@
+/// Playing an item: choosing the stream, telling the server about it, and moving to the next one.
+namespace bloodfin
+
+priv const REPORT_EVERY_MS: u64 = 10_000
+priv const CONTROLS_MS: u64 = 3_000
+/// Without marked credits, the next episode is offered this long before the end.
+priv const NEXT_UP_MS: i64 = 30_000
+/// Bits per second when the user asks for the original quality.
+priv const ORIGINAL_BITRATE: u64 = 1_000_000_000
+
+pub struct PlayerReading {
+    pub load: i64
+    pub status: PlayStatus
+    pub position_ms: i64
+    pub duration_ms: i64
+    pub cached_ms: i64
+    pub paused: bool
+    pub buffering: bool
+    pub muted: bool
+}
+
+/// Starts an item. A show starts at its next unwatched episode.
+pub fn State.play(mut s: State, id: str, from_start: bool) {
+    s.begin(id, [], 0, from_start)
+}
+
+/// Plays a playlist or collection in order from one of its items.
+pub fn State.play_all(mut s: State, from: u64) {
+    let at = s.pages.len() - 1
+    let ids: Vec<str> = []
+    for item in s.pages[at].items { ids.push(item.id.clone()) }
+    if from >= ids.len() { return }
+    let id = ids[from].clone()
+    s.begin(id, move ids, from, from > 0)
+}
+
+priv fn State.begin(mut s: State, id: str, move queue: Vec<str>, queue_at: u64, from_start: bool) {
+    if !s.play.active {
+        s.push(.PlayerOpen)
+        s.push(.Awake { on: true })
+    }
+    s.report_stop()
+    s.serial += 1
+    s.menu = .None
+    let muted = s.play.muted
+    s.play = Playing { active: true, serial: s.serial, status: .Loading, queue: move queue, queue_at, stirred_ms: s.now_ms, muted }
+    if from_start { s.play.position_ms = START_OVER }
+    s.get(.PlayItem { play: s.serial }, "/Items/$id?userId=${s.session.user}")
+}
+
+/// Stands in for the position until the item is known: play from the beginning.
+priv const START_OVER: i64 = -1
+
+/// Asks the server how to stream the current item from `position_ms`.
+priv fn State.request_stream(mut s: State) {
+    let limit = if s.saved.settings.max_mbps == 0 { ORIGINAL_BITRATE } else { s.saved.settings.max_mbps * 1_000_000 }
+    let body = bloodfin.api.playback_request(limit, s.play.position_ms, s.play.audio, s.play.subtitle)
+    s.play.status = .Loading
+    // the old stream may play on until the new one arrives, but its news no longer counts.
+    s.play.load = 0
+    s.send(.PlaybackInfo { play: s.play.serial }, "POST", "/Items/${s.play.item.id}/PlaybackInfo?userId=${s.session.user}", body)
+}
+
+/// Answers about playback. False when `tag` is for someone else.
+pub fn State.on_play_answer(mut s: State, tag: Tag, status: i64, body: [u8]) -> bool {
+    let serial = match tag {
+        .PlayItem { play } | .PlayNextUp { play } | .PlaybackInfo { play } | .Segments { play } | .Adjacent { play } => play
+        _ => return false
+    }
+    if !s.play.active || s.play.serial != serial { return true }
+    match tag {
+        .Segments { .. } => {
+            if status == 200 && bloodfin.api.parse<bloodfin.api.Segments>(body) is .Some(found) { s.play.segments = found.items.clone() }
+            return true
+        }
+        .Adjacent { .. } => {
+            if status == 200 { s.on_adjacent(read_items(body).items) }
+            return true
+        }
+        _ => {}
+    }
+    if status != 200 {
+        s.fail_playback(failure_text(status))
+        return true
+    }
+    match tag {
+        .PlayItem { .. } => {
+            let .Some(item) = bloodfin.api.parse<bloodfin.api.Item>(body) else { s.fail_playback("This item couldn't be opened."); return true }
+            s.on_play_item(move item)
+        }
+        .PlayNextUp { .. } => {
+            let items = read_items(body).items
+            if items.is_empty() { s.fail_playback("There are no episodes to play here.") } else { s.on_play_item(items[0].clone()) }
+        }
+        .PlaybackInfo { .. } => {
+            if bloodfin.api.parse<bloodfin.api.PlaybackInfo>(body) is .Some(info) { s.on_stream(info) } else {
+                s.fail_playback("The server sent something BloodFin couldn't read.")
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
+priv fn State.on_play_item(mut s: State, move item: bloodfin.api.Item) {
+    let play = s.play.serial
+    let user = s.session.user.clone()
+    match item.kind.clone() ?? "" {
+        "Series" => {
+            s.get(.PlayNextUp { play }, "/Shows/NextUp?userId=$user&seriesId=${item.id}&limit=1&enableResumable=true")
+            return
+        }
+        "Season" => {
+            s.get(.PlayNextUp { play }, "/Items?userId=$user&parentId=${item.id}&limit=1&sortBy=IndexNumber")
+            return
+        }
+        _ => {}
+    }
+    if s.play.position_ms == START_OVER || s.play.queue_at > 0 { s.play.position_ms = 0 } else { s.play.position_ms = item.position_ms() }
+    s.play.duration_ms = item.runtime_ms()
+    s.play.item = move item
+    s.request_stream()
+    s.get(.Segments { play }, "/MediaSegments/${s.play.item.id}")
+    if s.play.queue.is_empty() && s.play.item.is("Episode") && s.play.item.series_id is .Some(series) {
+        s.get(.Adjacent { play }, "/Shows/$series/Episodes?userId=$user&adjacentTo=${s.play.item.id}")
+    }
+}
+
+/// The neighbours of the current episode, itself among them.
+priv fn State.on_adjacent(mut s: State, items: Vec<bloodfin.api.Item>) {
+    for i in 0..items.len() {
+        if items[i].id != s.play.item.id { continue }
+        if i > 0 { s.play.previous = .Some(items[i - 1].clone()) }
+        if i + 1 < items.len() { s.play.next = .Some(items[i + 1].clone()) }
+    }
+    s.show_media()
+}
+
+priv fn State.on_stream(mut s: State, info: bloodfin.api.PlaybackInfo) {
+    let sources = info.media_sources ?? []
+    if sources.is_empty() {
+        s.fail_playback("The server has no playable version of this.")
+        return
+    }
+    // a conversion being replaced ends, but it is still the same viewing: a stop report could
+    // overtake the new stream and leave the server thinking nothing plays.
+    if s.play.reported && s.play.transcoding {
+        s.send(.Ignore, "DELETE", "/Videos/ActiveEncodings?deviceId=${bloodfin.api.escape(s.session.device)}&playSessionId=${bloodfin.api.escape(s.play.session)}", "")
+    }
+    let source = sources[0].clone()
+    s.play.session = info.play_session_id.clone() ?? ""
+    if s.play.audio is .None { s.play.audio = source.default_audio_stream_index }
+    if s.play.subtitle is .None { s.play.subtitle = .Some(source.default_subtitle_stream_index ?? -1) }
+    let base = s.session.url.clone()
+    let url = ""
+    if source.supports_direct_play {
+        s.play.transcoding = false
+        url = "$base/Videos/${s.play.item.id}/stream?static=true&mediaSourceId=${source.id.clone() ?? ""}&playSessionId=${s.play.session}&tag=${source.etag.clone() ?? ""}"
+    } else if source.transcoding_url is .Some(path) {
+        s.play.transcoding = true
+        url = "$base$path"
+    } else {
+        s.fail_playback("The server can't convert this for playback.")
+        return
+    }
+    s.play.source = move source
+    // converted streams carry their own key, so the header needn't follow wherever a playlist points.
+    let auth = if url.contains("ApiKey=") || url.contains("api_key=") { "" } else {
+        "Authorization: ${bloodfin.api.authorization(s.session.device, s.session.token)}"
+    }
+    s.push(.Load {
+        url, auth
+        title: s.play.item.title(), start_ms: s.play.position_ms.to_u64()
+    })
+}
+
+priv fn State.fail_playback(mut s: State, text: str) {
+    s.report_stop()
+    s.play.load = 0
+    s.push(.Command { words: ["stop"] })
+    s.play.status = .Failed
+    s.play.error = text.clone()
+}
+
+// tracks
+
+pub fn State.streams(s: State, kind: str) -> Vec<bloodfin.api.Stream> {
+    (s.play.source.media_streams.clone() ?? []).filter { x => (x.kind.clone() ?? "") == kind }
+}
+
+/// mpv numbers the tracks of each kind from 1, and only knows the ones inside the file.
+priv fn mpv_track(streams: Vec<bloodfin.api.Stream>, index: i64) -> Option<u64> {
+    let number: u64 = 0
+    for x in streams {
+        if x.is_external { continue }
+        number += 1
+        if x.index == index { return .Some(number) }
+    }
+    .None
+}
+
+pub fn State.pick_audio(mut s: State, index: i64) {
+    s.play.panel = .None
+    if s.play.audio == .Some(index) { return }
+    s.play.audio = .Some(index)
+    if s.play.transcoding { s.request_stream() } else { s.apply_tracks() }
+}
+
+pub fn State.pick_subtitle(mut s: State, index: i64) {
+    s.play.panel = .None
+    if s.play.subtitle == .Some(index) { return }
+    s.play.subtitle = .Some(index)
+    if s.play.transcoding { s.request_stream() } else { s.apply_tracks() }
+}
+
+/// Points mpv at the chosen tracks of the loaded file.
+priv fn State.apply_tracks(mut s: State) {
+    if !s.play.transcoding && s.play.audio is .Some(index) && mpv_track(s.streams("Audio"), index) is .Some(track) {
+        s.push(.Set { name: "aid", value: "$track" })
+    }
+    let index = s.play.subtitle ?? -1
+    let subtitles = s.streams("Subtitle")
+    if !s.play.transcoding && mpv_track(subtitles, index) is .Some(track) {
+        s.push(.Set { name: "sid", value: "$track" })
+        return
+    }
+    for x in subtitles {
+        if x.index != index || (x.delivery_method.clone() ?? "") != "External" { continue }
+        if x.delivery_url is .Some(path) {
+            // mpv sends our token along, so only the user's own server may be asked.
+            if !path.starts_with("/") && !path.starts_with("${s.session.url}/") {
+                s.notify("These subtitles are stored on another server, so they can't be shown.")
+                break
+            }
+            let url = if path.starts_with("/") { "${s.session.url}$path" } else { path.clone() }
+            s.push(.Command { words: ["sub-add", url, "select"] })
+            return
+        }
+    }
+    s.push(.Set { name: "sid", value: "no" })
+}
+
+pub fn State.set_quality(mut s: State, mbps: u64) {
+    s.play.panel = .None
+    if s.saved.settings.max_mbps == mbps { return }
+    s.saved.settings.max_mbps = mbps
+    s.push(.Save)
+    if s.play.active && s.play.status is .Playing { s.request_stream() }
+}
+
+// controls
+
+pub fn State.stir(mut s: State) { s.play.stirred_ms = s.now_ms }
+
+pub fn State.controls_shown(s: State) -> bool {
+    s.play.paused || !(s.play.status is .Playing) || !(s.play.panel is .None) || s.play.scrub is .Some(_)
+        || s.now_ms < s.play.stirred_ms + CONTROLS_MS
+}
+
+pub fn State.toggle_pause(mut s: State) { s.set_paused(!s.play.paused) }
+
+pub fn State.set_paused(mut s: State, on: bool) {
+    s.stir()
+    s.push(.Set { name: "pause", value: if on { "yes" } else { "no" } })
+}
+
+pub fn State.seek_to(mut s: State, ms: i64) {
+    if !(s.play.status is .Playing) { return }
+    // some files don't say how long they are.
+    let to = if s.play.duration_ms > 0 { std.num.clamp(ms, 0, std.num.max(s.play.duration_ms - 1000, 0)) } else { std.num.max(ms, 0) }
+    s.play.position_ms = to
+    s.push(.Command { words: ["seek", "${to / 1000}.${three_digits(to % 1000)}", "absolute"] })
+    s.push(.MediaProgress { seeked: true })
+    s.play.report_at_ms = s.now_ms
+}
+
+priv fn three_digits(n: i64) -> str { if n < 10 { "00$n" } else if n < 100 { "0$n" } else { "$n" } }
+
+pub fn State.seek_by(mut s: State, ms: i64) {
+    s.stir()
+    s.seek_to(s.play.position_ms + ms)
+}
+
+pub fn State.scrub(mut s: State, at: f32, done: bool) {
+    s.stir()
+    if done {
+        s.play.scrub = .None
+        s.seek_to((at.to_f64() * s.play.duration_ms.to_f64()).to_i64())
+    } else { s.play.scrub = .Some(at) }
+}
+
+pub fn State.set_volume(mut s: State, level: i64) {
+    s.stir()
+    let to = std.num.clamp(level, 0, 100)
+    s.saved.settings.volume = to
+    s.push(.Set { name: "volume", value: "$to" })
+    if s.play.muted && to > 0 { s.push(.Set { name: "mute", value: "no" }) }
+    s.push(.MediaProgress { seeked: false })
+}
+
+pub fn State.toggle_mute(mut s: State) {
+    s.stir()
+    s.push(.Set { name: "mute", value: if s.play.muted { "no" } else { "yes" } })
+}
+
+// segments and what comes next
+
+/// The intro, recap or similar at the current position, which the user may skip.
+pub fn State.skippable(s: State) -> Option<bloodfin.api.Segment> {
+    let at = s.play.position_ms * bloodfin.api.TICKS_PER_MS
+    for x in s.play.segments {
+        if at < x.start_ticks || at >= x.end_ticks - bloodfin.api.TICKS_PER_MS * 1000 { continue }
+        if x.kind is "Intro" | "Recap" | "Preview" | "Commercial" { return .Some(x.clone()) }
+        // credits followed by another item offer that item instead.
+        if x.kind == "Outro" && !s.has_next() { return .Some(x.clone()) }
+    }
+    .None
+}
+
+pub fn State.has_next(s: State) -> bool { s.play.next is .Some(_) || s.play.queue_at + 1 < s.play.queue.len() }
+pub fn State.has_previous(s: State) -> bool { s.play.previous is .Some(_) || s.play.queue_at > 0 }
+
+/// Whether to offer the next item now: the credits are rolling, or the end is near.
+pub fn State.offers_next(s: State) -> bool {
+    if !s.has_next() || s.play.keep_watching || !(s.play.status is .Playing) || s.play.duration_ms <= 0 { return false }
+    let at = s.play.position_ms
+    for x in s.play.segments {
+        if x.kind == "Outro" { return at >= x.start_ticks / bloodfin.api.TICKS_PER_MS }
+    }
+    s.play.duration_ms > NEXT_UP_MS * 2 && at >= s.play.duration_ms - NEXT_UP_MS
+}
+
+pub fn State.skip_segment(mut s: State) {
+    if s.skippable() is .Some(x) { s.seek_to(x.end_ticks / bloodfin.api.TICKS_PER_MS) }
+}
+
+pub fn State.play_next(mut s: State) {
+    if s.play.queue_at + 1 < s.play.queue.len() {
+        let at = s.play.queue_at + 1
+        s.begin(s.play.queue[at].clone(), s.play.queue.clone(), at, true)
+    } else if s.play.next is .Some(item) {
+        s.begin(item.id.clone(), [], 0, true)
+    }
+}
+
+pub fn State.play_previous(mut s: State) {
+    if s.play.queue_at > 0 {
+        let at = s.play.queue_at - 1
+        s.begin(s.play.queue[at].clone(), s.play.queue.clone(), at, true)
+    } else if s.play.previous is .Some(item) {
+        s.begin(item.id.clone(), [], 0, true)
+    }
+}
+
+// the player's own news
+
+pub fn State.on_player(mut s: State, r: PlayerReading) {
+    if !s.play.active || r.load != s.play.load || r.load == 0 { return }
+    let was = s.play.status
+    let paused_changed = s.play.paused != r.paused
+    s.play.paused = r.paused
+    s.play.buffering = r.buffering
+    s.play.muted = r.muted
+    s.play.cached_ms = r.cached_ms
+    // a newer stream may already be on its way.
+    if s.play.status is .Loading && !(r.status is .Playing | .Failed) { return }
+    s.play.status = r.status
+    if r.status is .Playing {
+        s.play.position_ms = r.position_ms
+        if r.duration_ms > 0 { s.play.duration_ms = r.duration_ms }
+        if !(was is .Playing) {
+            s.apply_tracks()
+            s.push(.Awake { on: !r.paused })
+            s.report(if s.play.reported { "/Sessions/Playing/Progress" } else { "/Sessions/Playing" })
+            s.play.reported = true
+            s.play.report_at_ms = s.now_ms + REPORT_EVERY_MS
+            s.show_media()
+        }
+        if paused_changed {
+            s.stir()
+            s.play.report_at_ms = s.now_ms
+            s.push(.Awake { on: !r.paused })
+        }
+        s.push(.MediaProgress { seeked: false })
+        s.skip_automatically()
+    }
+    if r.status is .Failed && !(was is .Failed) {
+        s.fail_playback("This couldn't be played.")
+    }
+    if r.status is .Ended && !(was is .Ended) {
+        s.play.position_ms = s.play.duration_ms
+        if s.saved.settings.autoplay_next && s.has_next() { s.play_next() } else { s.close_player() }
+    }
+}
+
+priv fn State.skip_automatically(mut s: State) {
+    if !(s.saved.settings.skip is .Auto) { return }
+    let .Some(x) = s.skippable() else { return }
+    for end in s.play.skipped { if end == x.end_ticks { return } }
+    s.play.skipped.push(x.end_ticks)
+    s.seek_to(x.end_ticks / bloodfin.api.TICKS_PER_MS)
+}
+
+/// Twice a second while something plays.
+pub fn State.on_play_tick(mut s: State) {
+    if s.play.active && s.play.reported && s.now_ms >= s.play.report_at_ms {
+        s.play.report_at_ms = s.now_ms + REPORT_EVERY_MS
+        s.report("/Sessions/Playing/Progress")
+    }
+}
+
+// reports
+
+priv fn State.report(mut s: State, path: str) {
+    let body = std.json.encode(bloodfin.api.Report {
+        item_id: s.play.item.id.clone()
+        media_source_id: s.play.source.id.clone() ?? ""
+        play_session_id: s.play.session.clone()
+        position_ticks: std.num.max(s.play.position_ms, 0) * bloodfin.api.TICKS_PER_MS
+        is_paused: s.play.paused
+        is_muted: s.play.muted
+        volume_level: s.saved.settings.volume
+        play_method: if s.play.transcoding { "Transcode" } else { "DirectPlay" }
+        audio_stream_index: s.play.audio
+        subtitle_stream_index: s.play.subtitle
+    })
+    s.send(.Ignore, "POST", path, body)
+}
+
+priv fn State.report_stop(mut s: State) {
+    if !s.play.reported { return }
+    s.play.reported = false
+    s.report("/Sessions/Playing/Stopped")
+}
+
+priv fn State.show_media(mut s: State) {
+    if !(s.play.status is .Playing) { return }
+    let art = if s.play.item.poster() is .Some(image) { image.url(s.session.url, 400, 600) } else { "" }
+    let flags: u32 = 0
+    if s.has_next() { flags |= native.MEDIA_CAN_NEXT }
+    if s.has_previous() { flags |= native.MEDIA_CAN_PREVIOUS }
+    s.push(.MediaShow {
+        title: s.play.item.title(), subtitle: s.play.item.series_name.clone() ?? "", art
+        duration_ms: std.num.max(s.play.duration_ms, 0).to_u64(), flags
+    })
+}
+
+/// Closes the player and shows the page underneath, which may have changed by watching.
+pub fn State.close_player(mut s: State) {
+    if !s.play.active { return }
+    s.stop_playback()
+    s.reload()
+}
+
+pub fn State.stop_playback(mut s: State) {
+    if !s.play.active { return }
+    s.report_stop()
+    s.play = Playing { muted: s.play.muted }
+    s.push(.Awake { on: false })
+    s.push(.PlayerClose)
+    s.push(.MediaHide)
+    s.push(.Save)
+}
+
+/// A media key or desktop widget.
+pub fn State.on_media_key(mut s: State, action: u32, value: i64) {
+    if !s.play.active { return }
+    match action {
+        native.MEDIA_PLAY_PAUSE => s.toggle_pause()
+        native.MEDIA_PLAY => s.set_paused(false)
+        native.MEDIA_PAUSE => s.set_paused(true)
+        native.MEDIA_STOP => s.close_player()
+        native.MEDIA_NEXT => s.play_next()
+        native.MEDIA_PREVIOUS => s.play_previous()
+        native.MEDIA_SEEK_BY => s.seek_by(value)
+        native.MEDIA_SEEK_TO => s.seek_to(value)
+        native.MEDIA_VOLUME => s.set_volume(value)
+        _ => {}
+    }
+}
