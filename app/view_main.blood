@@ -6,8 +6,8 @@ priv const GAP: f32 = 18.0
 
 pub fn draw(s: State, g: Gallery, mut v: ui.View<Msg>) {
     if !s.typing {
-        v.key(.Left, ui.Mods {}, if s.play.active { .SeekBy { ms: -10_000 } } else { .Move { by: .Left } })
-        v.key(.Right, ui.Mods {}, if s.play.active { .SeekBy { ms: 10_000 } } else { .Move { by: .Right } })
+        v.key(.Left, ui.Mods {}, if s.play.active && s.play.panel is .None { .SeekBy { ms: -10_000 } } else { .Move { by: .Left } })
+        v.key(.Right, ui.Mods {}, if s.play.active && s.play.panel is .None { .SeekBy { ms: 10_000 } } else { .Move { by: .Right } })
     }
     v.key(.Up, ui.Mods {}, if s.play.active && s.play.panel is .None { .Volume { by: 5 } } else { .Move { by: .Up } })
     v.key(.Down, ui.Mods {}, if s.play.active && s.play.panel is .None { .Volume { by: -5 } } else { .Move { by: .Down } })
@@ -17,6 +17,7 @@ pub fn draw(s: State, g: Gallery, mut v: ui.View<Msg>) {
         v.stack("playing", ui.Box { h: .Fill }) { mut v =>
             draw_player(s, g, mut v)
             if s.controls_shown() { draw_frame(s, mut v) }
+            if !s.notice.is_empty() { draw_notice(s.notice, .Start, mut v) }
         }
         return
     }
@@ -30,7 +31,7 @@ pub fn draw(s: State, g: Gallery, mut v: ui.View<Msg>) {
             .Main => draw_main(s, g, mut v)
         }
         draw_frame(s, mut v)
-        if !s.notice.is_empty() { draw_notice(s.notice, mut v) }
+        if !s.notice.is_empty() { draw_notice(s.notice, .End, mut v) }
     }
 }
 
@@ -63,8 +64,8 @@ priv fn drag_strip(mut v: ui.View<Msg>) {
     }
 }
 
-priv fn draw_notice(text: str, mut v: ui.View<Msg>) {
-    v.col("notice", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets.all(28.0) }) { mut v =>
+priv fn draw_notice(text: str, at: ui.Justify, mut v: ui.View<Msg>) {
+    v.col("notice", ui.Box { h: .Fill, justify: at, align: .Center, pad: ui.Insets.all(28.0) }) { mut v =>
         let style = v.style(ui.Style { bg: .Some(rgb(HOVER)), radius: 10.0, pad: ui.Insets.xy(18.0, 12.0) })
         v.row("box", ui.Box { w: .Hug, style }) { mut v =>
             v.on_click(.DismissNotice)
@@ -625,6 +626,10 @@ priv fn draw_settings(s: State, g: Gallery, mut v: ui.View<Msg>) {
         setting(mut v, "autoplay", "Next episode", "What happens when an episode or playlist item ends.") { mut v =>
             chip(mut v, "on", "Play it", s.saved.settings.autoplay_next, .SetAutoplay { on: true })
             chip(mut v, "off", "Stop", !s.saved.settings.autoplay_next, .SetAutoplay { on: false })
+        }
+        setting(mut v, "subtitles", "Subtitles", "The background only works for text subtitles, not the pictures that Blu-rays and DVDs use.") { mut v =>
+            draw_text_sizes(s, mut v)
+            chip(mut v, "box", "Dark background", s.saved.settings.subtitle_box, .SetSubtitleBox { on: !s.saved.settings.subtitle_box })
         }
         v.col("accounts", ui.Box { gap: 6.0 }) { mut v =>
             words(mut v, "title", "Accounts on this computer", ink(17.0, SEMIBOLD, TEXT))

@@ -30,8 +30,12 @@ pub fn step_focus(mut scene: ui.Scene<Msg>, by: Direction) -> ui.Id {
     let size = scene.vp()
     // an open menu or panel keeps focus to itself.
     let first: u64 = 0
-    for cover in [ui.key("app").child("menu"), ui.key("player").child("panel-place")] {
-        if scene.slab.v.decl.find(cover) is .Some(at) { first = at.to_u64() }
+    let covered = false
+    for cover in [ui.key("app").child("menu"), ui.key("playing").child("player").child("panel-place")] {
+        if scene.slab.v.decl.find(cover) is .Some(at) {
+            first = at.to_u64()
+            covered = true
+        }
     }
     let from = scene.rect_of(scene.focused())
     if scene.slab.v.decl.find(scene.focused()) is .Some(at) && at.to_u64() < first { from = .None }
@@ -52,25 +56,38 @@ pub fn step_focus(mut scene: ui.Scene<Msg>, by: Direction) -> ui.Id {
             best_cost = cost
         }
     }
-    if !best.is_none() { reveal(mut scene, best_rect, size) }
+    if !best.is_none() { reveal(mut scene, best_rect, size, covered) }
     best
+}
+
+/// Scrolls the open menu or panel until the control `id` is in the middle of it.
+pub fn center(mut scene: ui.Scene<Msg>, id: ui.Id) {
+    if scene.rect_of(id) is .Some(rect) { reveal(mut scene, rect, scene.vp(), true) }
 }
 
 /// Scrolls the page by `by` screenfuls.
 pub fn leap(mut scene: ui.Scene<Msg>, by: f32) {
     let size = scene.vp()
-    scroll(mut scene, by * size.h, size)
+    scroll(mut scene, by * size.h, size.w / 2.0, size.h / 2.0)
 }
 
-priv fn scroll(mut scene: ui.Scene<Msg>, by: f32, size: ui.Size) {
-    let .Some(range) = scene.scroll_range(size.w / 2.0, size.h / 2.0) else { return }
+/// Scrolls whatever is at `x`, `y`.
+priv fn scroll(mut scene: ui.Scene<Msg>, by: f32, x: f32, y: f32) {
+    let .Some(range) = scene.scroll_range(x, y) else { return }
     let _ = scene.eph.scroll_by(ui.Id { bits: range.key }, by, range.most, scene.now_ns)
     scene.invalidate()
 }
 
-priv fn reveal(mut scene: ui.Scene<Msg>, rect: ui.Rect, size: ui.Size) {
+/// `covered` is when the control is in a menu or panel, which scrolls apart from the page.
+priv fn reveal(mut scene: ui.Scene<Msg>, rect: ui.Rect, size: ui.Size, covered: bool) {
+    if covered {
+        // a panel's rows are alike, so going by the row keeps it in the middle.
+        let middle = size.h / 2.0
+        scroll(mut scene, rect.y + rect.h / 2.0 - middle, rect.x + rect.w / 2.0, middle)
+        return
+    }
     let low = rect.y + rect.h + MARGIN - size.h
     let high = rect.y - MARGIN
     let by = if high < 0.0 { high } else if low > 0.0 { std.num.min(low, high) } else { return }
-    scroll(mut scene, by, size)
+    scroll(mut scene, by, size.w / 2.0, size.h / 2.0)
 }

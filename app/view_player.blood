@@ -13,6 +13,14 @@ pub fn draw_player(s: State, g: Gallery, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'p' }, ui.Mods {}, .PlayPrevious)
     v.key(.Char { ch: 'a' }, ui.Mods {}, .OpenPanel { panel: .Audio })
     v.key(.Char { ch: 'c' }, ui.Mods {}, .OpenPanel { panel: .Subtitles })
+    v.key(.Char { ch: '[' }, ui.Mods {}, .StepSpeed { by: -1 })
+    v.key(.Char { ch: ']' }, ui.Mods {}, .StepSpeed { by: 1 })
+    v.key(.Char { ch: 'z' }, ui.Mods {}, .DelaySubtitles { by_ms: -100 })
+    v.key(.Char { ch: 'x' }, ui.Mods {}, .DelaySubtitles { by_ms: 100 })
+    v.key(.Left, ui.Mods { ctrl: true }, .StepChapter { by: -1 })
+    v.key(.Right, ui.Mods { ctrl: true }, .StepChapter { by: 1 })
+    v.key(.PageUp, ui.Mods {}, .StepChapter { by: -1 })
+    v.key(.PageDown, ui.Mods {}, .StepChapter { by: 1 })
     if !s.controls_shown() { v.key(.Tab, ui.Mods {}, .Stir) }
     let (w, h) = (v.width(), v.height())
     // nothing plays yet or any more, so there is no video to see through to.
@@ -25,15 +33,18 @@ pub fn draw_player(s: State, g: Gallery, mut v: ui.View<Msg>) {
             draw_top(s, w, mut v)
             if s.play.status is .Playing { draw_bottom(s, w, h, mut v) }
         }
-        if !(s.play.panel is .None) { draw_panel(s, w, h, mut v) } else if s.play.status is .Playing { draw_offers(s, g, w, h, mut v) }
+        if !(s.play.panel is .None) { draw_panel(s, g, w, h, mut v) } else if s.play.status is .Playing { draw_offers(s, g, w, h, mut v) }
+        if s.controls_shown() && s.play.status is .Playing && s.pointed() is .Some(at) { draw_pointed(s, g, at, w, h, mut v) }
     }
     let stirred = s.play.stirred_ms
     let now = s.now_ms
+    let panel = !(s.play.panel is .None)
     v.on_input { move e =>
         match e.kind {
             .Move => if now >= stirred + 250 { .Send(.Stir) } else { .Pass }
-            .Down { button: .Left, clicks } => .Send(if clicks % 2 == 0 { .DoubleClick } else { .TogglePause })
-            .Wheel { dy, .. } => .Send(.Volume { by: if dy > 0.0 { -5 } else { 5 } })
+            .Down { button: .Left, clicks } => .Send(if clicks % 2 == 0 { .DoubleClick } else { .PressVideo })
+            // an open panel scrolls instead.
+            .Wheel { dy, .. } => if panel { .Pass } else { .Send(.Volume { by: if dy > 0.0 { -5 } else { 5 } }) }
             _ => .Pass
         }
     }
@@ -92,10 +103,11 @@ priv fn draw_bottom(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                 icon_button(mut v, "forward", bloodfin.icon.ROTATE_CW, "Forward 10 seconds", 44.0, false, .SeekBy { ms: 10_000 })
                 if s.has_next() { icon_button(mut v, "next", bloodfin.icon.SKIP_FORWARD, "Next", 44.0, false, .PlayNext) }
                 v.space()
-                draw_volume(s, mut v)
+                draw_volume(s, w >= 860.0, mut v)
+                if s.play.chapters.len() > 1 { icon_button(mut v, "chapters", bloodfin.icon.LIST_VIDEO, "Chapters", 44.0, s.play.panel is .Chapters, .OpenPanel { panel: .Chapters }) }
                 if s.streams("Audio").len() > 1 { icon_button(mut v, "audio", bloodfin.icon.AUDIO_LINES, "Audio", 44.0, s.play.panel is .Audio, .OpenPanel { panel: .Audio }) }
-                if !s.streams("Subtitle").is_empty() { icon_button(mut v, "subtitles", bloodfin.icon.CAPTIONS, "Subtitles", 44.0, s.play.panel is .Subtitles, .OpenPanel { panel: .Subtitles }) }
-                icon_button(mut v, "quality", bloodfin.icon.SETTINGS, "Quality", 44.0, s.play.panel is .Quality, .OpenPanel { panel: .Quality })
+                if !s.streams("Subtitle").is_empty() { icon_button(mut v, "subtitles", bloodfin.icon.CAPTIONS, "Subtitles", 44.0, s.play.panel is .Subtitles | .SubtitleLook, .OpenPanel { panel: .Subtitles }) }
+                icon_button(mut v, "settings", bloodfin.icon.SETTINGS, "Settings", 44.0, s.play.panel is .Settings | .Quality | .Speed | .Version, .OpenPanel { panel: .Settings })
                 icon_button(mut v, "full", if s.fullscreen { bloodfin.icon.MINIMIZE } else { bloodfin.icon.MAXIMIZE }, "Full screen", 44.0, false, .ToggleFullscreen)
             }
         }
@@ -107,15 +119,83 @@ priv fn draw_seek_bar(s: State, at: f32, cached: f32, w: f32, mut v: ui.View<Msg
     let ahead = v.style(ui.Style { bg: .Some(glass(0.35)), corners: .Capsule })
     let done = v.style(ui.Style { bg: .Some(rgb(ACCENT)), corners: .Capsule })
     let knob = v.style(ui.Style { bg: .Some(rgb(TEXT)), corners: .Circle })
+    let notch = v.style(ui.Style { bg: .Some(shade(0.9)) })
     let thick: f32 = 5.0
     v.stack("seek", ui.Box { w: .Fixed(w), h: .Fixed(22.0) }) { mut v =>
         v.on_drag { e => scrub_message(e) }
         v.col("track", ui.Box { pad: ui.Insets { top: 8.5 } }) { mut v => v.rect("bar", ui.Box { w: .Fixed(w), h: .Fixed(thick), style: track }) }
         v.col("ahead", ui.Box { pad: ui.Insets { top: 8.5 } }) { mut v => v.rect("bar", ui.Box { w: .Fixed(w * ui.clamp01(cached)), h: .Fixed(thick), style: ahead }) }
         v.col("done", ui.Box { pad: ui.Insets { top: 8.5 } }) { mut v => v.rect("bar", ui.Box { w: .Fixed(w * ui.clamp01(at)), h: .Fixed(thick), style: done }) }
+        for x in chapter_marks(s.play.chapters, s.play.duration_ms, w) {
+            v.col("mark-${x.to_u64()}", ui.Box { pad: ui.Insets { left: x - 1.0, top: 8.5 } }) { mut v => v.rect("cut", ui.Box { w: .Fixed(2.0), h: .Fixed(thick), style: notch }) }
+        }
         v.col("knob", ui.Box { pad: ui.Insets { left: ui.clamp01(at) * (w - 14.0), top: 4.0 } }) { mut v => v.rect("dot", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: knob }) }
     }
     v.describe(0, clock(s.play.position_ms))
+    let dragging = s.play.scrub is .Some(_)
+    v.on_input { move e =>
+        match e.kind {
+            .Move => if dragging { .Pass } else { .Send(.Hover { at: if e.rect.w > 0.0 { ui.clamp01((e.x - e.rect.x) / e.rect.w) } else { 0.0 } }) }
+            .Leave => .Send(.LeaveSeekBar)
+            _ => .Pass
+        }
+    }
+}
+
+/// Where chapters start along a seek bar `w` wide, leaving out those too close to tell apart.
+pub fn chapter_marks(chapters: Vec<bloodfin.api.Chapter>, duration_ms: i64, w: f32) -> Vec<f32> {
+    let marks: Vec<f32> = []
+    if duration_ms <= 0 { return marks }
+    let last: f32 = 0.0
+    for c in chapters {
+        let x = (c.start_ms().to_f64() / duration_ms.to_f64()).to_f32() * w
+        if x < last + 8.0 || x > w - 8.0 { continue }
+        marks.push(x)
+        last = x
+    }
+    marks
+}
+
+/// The time, chapter and picture at the place on the seek bar the user points at.
+priv fn draw_pointed(s: State, g: Gallery, at: f32, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let ms = (at.to_f64() * s.play.duration_ms.to_f64()).to_i64()
+    let chapter = s.chapter_at(ms)
+    let picture = s.trickplay()
+    let still: Option<str> = .None
+    if picture is .None && chapter is .Some(ix) && s.play.chapters[ix].image_tag is .Some(tag) {
+        still = .Some(s.chapter_image(ix, tag).url(s.session.url, g.pixels(240.0), g.pixels(135.0)))
+    }
+    let (tw, th) = if picture is .Some(t) { fit_thumbnail(t.width.to_f32(), t.height.to_f32()) } else { (240.0f32, 135.0f32) }
+    let drawn = picture is .Some(_) || still is .Some(_)
+    let name = if chapter is .Some(ix) { s.play.chapters[ix].title(ix) } else { "" }
+    let name_font = ink(13.0, MEDIUM, MUTED)
+    let name_w = if name.is_empty() { 0.0 } else { std.num.min(v.measure_text(name, name_font.font) + 1.0, 240.0) }
+    let box_w = std.num.max(std.num.max(if drawn { tw } else { 0.0 }, name_w), 64.0) + 12.0
+    let left = std.num.clamp(PAD + at * (w - PAD * 2.0) - box_w / 2.0, 12.0, std.num.max(w - box_w - 12.0, 12.0))
+    v.col("pointed-place", ui.Box { w: .Fixed(w), h: .Fixed(h), justify: .End, pad: ui.Insets { left, bottom: 134.0 } }) { mut v =>
+        let panel = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(SURFACE, 0.96)), radius: 12.0, border_w: 1.0, border: .Some(glass(0.09)) })
+        v.col("pointed", ui.Box { w: .Fixed(box_w), gap: 4.0, align: .Center, pad: ui.Insets { left: 6.0, right: 6.0, top: 6.0, bottom: 8.0 }, style: panel }) { mut v =>
+            if still is .Some(url) { g.draw(mut v, "still", url, tw, th, 7.0) } else if drawn {
+                let frame = v.style(ui.Style { radius: 7.0, clip_children: true, bg: .Some(rgb(RAISED)) })
+                v.stack("frame", ui.Box { w: .Fixed(tw), h: .Fixed(th), style: frame }) { mut v =>
+                    if !s.thumbnail.is_none() { v.image("tile", ui.Size { w: tw, h: th }, s.thumbnail) }
+                }
+            }
+            if !name.is_empty() { line(mut v, "chapter", name, name_w, name_font) }
+            words(mut v, "time", clock(ms), ink(14.0, SEMIBOLD, TEXT))
+        }
+    }
+}
+
+/// A thumbnail's size on screen: 240 wide, or less for upright video.
+pub fn fit_thumbnail(w: f32, h: f32) -> (f32, f32) {
+    let scale = std.num.min(240.0 / w, 180.0 / h)
+    (w * scale, h * scale)
+}
+
+pub fn State.chapter_image(s: State, ix: u64, tag: str) -> bloodfin.api.ImageRef {
+    let item = if s.play.version.is_empty() { s.play.item.id.clone() } else { s.play.version.clone() }
+    bloodfin.api.ImageRef { item, kind: "Chapter/$ix", tag: tag.clone() }
 }
 
 priv fn scrub_message(e: ui.DragEvent) -> Option<Msg> {
@@ -126,10 +206,11 @@ priv fn scrub_message(e: ui.DragEvent) -> Option<Msg> {
     }
 }
 
-priv fn draw_volume(s: State, mut v: ui.View<Msg>) {
+priv fn draw_volume(s: State, slider: bool, mut v: ui.View<Msg>) {
     let level = if s.play.muted { 0.0 } else { s.saved.settings.volume.to_f32() / 100.0 }
     let glyph = if level <= 0.0 { bloodfin.icon.VOLUME_X } else if level < 0.5 { bloodfin.icon.VOLUME_1 } else { bloodfin.icon.VOLUME_2 }
     icon_button(mut v, "mute", glyph, if s.play.muted { "Unmute" } else { "Mute" }, 44.0, false, .ToggleMute)
+    if !slider { return }
     let track = v.style(ui.Style { bg: .Some(glass(0.4)), corners: .Capsule })
     let fill = v.style(ui.Style { bg: .Some(rgb(TEXT)), corners: .Capsule })
     v.stack("volume", ui.Box { w: .Fixed(96.0), h: .Fixed(22.0) }) { mut v =>
@@ -166,7 +247,7 @@ pub fn skip_label(kind: str) -> str {
 priv fn draw_next(s: State, g: Gallery, mut v: ui.View<Msg>) {
     let panel = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(SURFACE, 0.96)), radius: 16.0, pad: ui.Insets.all(16.0), border_w: 1.0, border: .Some(glass(0.09)) })
     v.col("next", ui.Box { w: .Fixed(340.0), gap: 12.0, style: panel }) { mut v =>
-        let seconds = std.num.max(s.play.duration_ms - s.play.position_ms, 0) / 1000
+        let seconds = std.num.max(s.play.duration_ms - s.play.position_ms, 0) / 10 / s.play.speed
         words(mut v, "head", if s.saved.settings.autoplay_next { "Up next in ${seconds}s" } else { "Up next" }, ink(13.0, MEDIUM, MUTED))
         if s.play.next is .Some(item) {
             if item.wide() is .Some(image) { g.draw(mut v, "still", image.url(s.session.url, g.pixels(306.0), g.pixels(172.0)), 306.0, 172.0, 8.0) }
@@ -179,23 +260,134 @@ priv fn draw_next(s: State, g: Gallery, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn draw_panel(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
-    v.col("panel-place", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .End, justify: .End, pad: ui.Insets { right: PAD, bottom: 96.0 } }) { mut v =>
+priv const PANEL_W: f32 = 340.0
+
+priv fn draw_panel(s: State, g: Gallery, w: f32, h: f32, mut v: ui.View<Msg>) {
+    v.col("panel-place", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .End, justify: .End, pad: ui.Insets { right: PAD, bottom: 112.0 } }) { mut v =>
         let panel = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(SURFACE, 0.97)), radius: 14.0, pad: ui.Insets.all(8.0), border_w: 1.0, border: .Some(glass(0.09)) })
-        v.col("panel", ui.Box { w: .Fixed(320.0), max_h: h - 200.0, style: panel }) { mut v =>
-            v.scroll("choices", ui.Box { h: .Hug, max_h: h - 220.0 }) { mut v =>
-                match s.play.panel {
-                    .Audio => for x in s.streams("Audio") { choice(mut v, "a${x.index}", stream_name(x), s.play.audio == .Some(x.index), .PickAudio { index: x.index }) }
-                    .Subtitles => {
-                        choice(mut v, "off", "Off", (s.play.subtitle ?? -1) < 0, .PickSubtitle { index: -1 })
-                        for x in s.streams("Subtitle") { choice(mut v, "s${x.index}", stream_name(x), s.play.subtitle == .Some(x.index), .PickSubtitle { index: x.index }) }
-                    }
-                    .Quality => for mbps in QUALITIES { choice(mut v, "q$mbps", quality_name(mbps), s.saved.settings.max_mbps == mbps, .SetQuality { mbps }) }
-                    .None => {}
+        v.col("panel", ui.Box { w: .Fixed(PANEL_W), max_h: h - 216.0, style: panel }) { mut v =>
+            let title = match s.play.panel {
+                .Quality => "Quality"
+                .Speed => "Speed"
+                .Version => "Version"
+                .SubtitleLook => "Timing and look"
+                _ => ""
+            }
+            if !title.is_empty() {
+                menu_row(mut v, "back", .OpenPanel { panel: s.play.panel.parent() }) { mut v =>
+                    words(mut v, "icon", bloodfin.icon.CHEVRON_LEFT, ink(16.0, ICONS, MUTED))
+                    words(mut v, "title", title, ink(14.0, SEMIBOLD, TEXT))
                 }
+            }
+            v.scroll("choices", ui.Box { h: .Hug, max_h: h - (if title.is_empty() { 236.0 } else { 280.0 }) }) { mut v => draw_choices(s, g, mut v) }
+        }
+        v.on_input { move e =>
+            // clicks between the choices would otherwise pause the video.
+            match e.kind {
+                .Down { .. } => .Take
+                _ => .Pass
             }
         }
     }
+}
+
+priv fn draw_choices(s: State, g: Gallery, mut v: ui.View<Msg>) {
+    match s.play.panel {
+        .Audio => for x in s.streams("Audio") { choice(mut v, "a${x.index}", stream_name(x), s.play.audio == .Some(x.index), .PickAudio { index: x.index }) }
+        .Subtitles => {
+            choice(mut v, "off", "Off", (s.play.subtitle ?? -1) < 0, .PickSubtitle { index: -1 })
+            for x in s.streams("Subtitle") { choice(mut v, "s${x.index}", stream_name(x), s.play.subtitle == .Some(x.index), .PickSubtitle { index: x.index }) }
+            if (s.play.subtitle ?? -1) >= 0 { deeper(mut v, "look", "Timing and look", "", .SubtitleLook) }
+        }
+        .SubtitleLook => draw_subtitle_look(s, mut v)
+        .Chapters => for i in 0..s.play.chapters.len() { draw_chapter(s, g, i, s.chapter_at(s.play.position_ms) == .Some(i), mut v) }
+        .Settings => {
+            deeper(mut v, "quality", "Quality", quality_name(s.saved.settings.max_mbps), .Quality)
+            deeper(mut v, "speed", "Speed", speed_name(s.play.speed), .Speed)
+            if s.versions().len() > 1 { deeper(mut v, "version", "Version", s.version_name(), .Version) }
+        }
+        .Quality => for mbps in QUALITIES { choice(mut v, "q$mbps", quality_name(mbps), s.saved.settings.max_mbps == mbps, .SetQuality { mbps }) }
+        .Speed => for percent in SPEEDS { choice(mut v, "x$percent", speed_name(percent), s.play.speed == percent, .SetSpeed { percent }) }
+        .Version => for x in s.versions() {
+            let id = x.id.clone() ?? ""
+            choice(mut v, id, x.name.clone() ?? "Unnamed", s.play.source.id == .Some(id.clone()), .PickVersion { id: id.clone() })
+        }
+        .None => {}
+    }
+}
+
+pub fn State.versions(s: State) -> Vec<bloodfin.api.Version> { (s.play.item.versions.clone() ?? []).filter { x => x.id is .Some(_) } }
+
+priv fn State.version_name(s: State) -> str {
+    for x in s.versions() { if x.id == s.play.source.id { return x.name.clone() ?? "Unnamed" } }
+    ""
+}
+
+/// A choice that opens a panel of its own.
+priv fn deeper(mut v: ui.View<Msg>, key: str, label: str, value: str, panel: Panel) {
+    menu_row(mut v, key, .OpenPanel { panel }) { mut v =>
+        words(mut v, "label", label, ink(14.0, REGULAR, TEXT))
+        v.space()
+        if !value.is_empty() { line_end(mut v, "value", value, 170.0, ink(13.5, REGULAR, MUTED)) }
+        words(mut v, "more", bloodfin.icon.CHEVRON_RIGHT, ink(16.0, ICONS, MUTED))
+    }
+}
+
+/// Text at most `width` wide, taking only the room it needs.
+priv fn line_end(mut v: ui.View<Msg>, key: str, text: str, width: f32, look: ui.Style) {
+    let shown = fit(mut v, text, look.font, width)
+    words(mut v, key, shown, look)
+}
+
+priv fn draw_chapter(s: State, g: Gallery, ix: u64, on: bool, mut v: ui.View<Msg>) {
+    let chapter = s.play.chapters[ix].clone()
+    let color = if on { ACCENT_HOVER } else { TEXT }
+    menu_row(mut v, "c$ix", .SeekTo { ms: chapter.start_ms() }) { mut v =>
+        let room: f32 = 232.0
+        if chapter.image_tag is .Some(tag) {
+            g.draw(mut v, "still", s.chapter_image(ix, tag).url(s.session.url, g.pixels(64.0), g.pixels(36.0)), 64.0, 36.0, 5.0)
+            room -= 76.0
+        }
+        line(mut v, "name", chapter.title(ix), room, ink(14.0, if on { SEMIBOLD } else { REGULAR }, color))
+        v.space()
+        words(mut v, "at", clock(chapter.start_ms()), ink(13.0, REGULAR, MUTED))
+    }
+}
+
+/// The subtitle track on screen.
+pub fn State.subtitle_stream(s: State) -> Option<bloodfin.api.Stream> {
+    for x in s.streams("Subtitle") { if s.play.subtitle == .Some(x.index) { return .Some(x.clone()) } }
+    .None
+}
+
+priv fn draw_subtitle_look(s: State, mut v: ui.View<Msg>) {
+    let .Some(stream) = s.subtitle_stream() else { return }
+    v.col("look", ui.Box { gap: 14.0, pad: ui.Insets { left: 10.0, right: 10.0, top: 6.0, bottom: 10.0 } }) { mut v =>
+        if s.play.transcoding && (stream.delivery_method.clone() ?? "") == "Encode" {
+            let style = v.style(ink(13.5, REGULAR, MUTED))
+            v.text_box("fixed", "The server draws these into the picture, so they can't be changed. Original quality may avoid that.", .Fixed(PANEL_W - 38.0), .Hug, style)
+            return
+        }
+        v.row("timing", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+            words(mut v, "label", "Timing", ink(14.0, REGULAR, TEXT))
+            v.space()
+            icon_button(mut v, "earlier", bloodfin.icon.MINUS, "Show subtitles earlier", 34.0, false, .DelaySubtitles { by_ms: -100 })
+            v.col("value", ui.Box { w: .Fixed(92.0), align: .Center }) { mut v => words(mut v, "text", delay_name(s.play.subtitle_delay_ms), ink(13.5, MEDIUM, MUTED)) }
+            icon_button(mut v, "later", bloodfin.icon.PLUS, "Show subtitles later", 34.0, false, .DelaySubtitles { by_ms: 100 })
+        }
+        v.row("sizes", ui.Box { gap: 6.0 }) { mut v => draw_text_sizes(s, mut v) }
+        if stream.is_text_subtitle_stream {
+            chip(mut v, "box", "Dark background", s.saved.settings.subtitle_box, .SetSubtitleBox { on: !s.saved.settings.subtitle_box })
+        } else {
+            let style = v.style(ink(13.0, REGULAR, FAINT))
+            v.text_box("pictures", "This track is made of pictures rather than text, so it can't have a dark background.", .Fixed(PANEL_W - 38.0), .Hug, style)
+        }
+    }
+}
+
+pub fn draw_text_sizes(s: State, mut v: ui.View<Msg>) {
+    let sizes: [(TextSize, str); 4] = [(.Small, "Small"), (.Normal, "Normal"), (.Large, "Large"), (.Huge, "Huge")]
+    for (size, name) in sizes { chip(mut v, name, name, s.saved.settings.subtitle_size == size, .SetSubtitleSize { size }) }
 }
 
 priv fn stream_name(x: bloodfin.api.Stream) -> str { x.display_title.clone() ?? "Track ${x.index}" }

@@ -1,0 +1,106 @@
+/// The small picture above the seek bar, cut from sheets the server makes of the whole video.
+namespace bloodfin
+
+/// Decoded sheets are large, so only a few stay around.
+priv const SHEETS: u64 = 3
+priv const TILE_W: i64 = 320
+
+/// One picture of a sheet.
+@derive(Eq)
+pub struct Tile {
+    pub url: str
+    pub x: u32
+    pub y: u32
+    pub w: u32
+    pub h: u32
+}
+
+/// Sheets by address.
+pub struct Sheets {
+    list: Vec<Decoded> = []
+    /// The sheet on its way.
+    wanted: str = ""
+}
+
+/// Where on the seek bar the user points or drags, from 0 to 1.
+pub fn State.pointed(s: State) -> Option<f32> {
+    if s.play.scrub is .Some(at) { .Some(at) } else if s.play.panel is .None { s.play.hover } else { .None }
+}
+
+/// The tile to show for where the user points.
+pub fn State.wanted_tile(s: State) -> Option<Tile> {
+    if !s.play.active || !(s.play.status is .Playing) || !s.controls_shown() { return .None }
+    let .Some(at) = s.pointed() else { return .None }
+    let .Some(sizes) = s.trickplay() else { return .None }
+    s.tile_at((at.to_f64() * s.play.duration_ms.to_f64()).to_i64(), sizes)
+}
+
+/// The thumbnails of the version that plays, in the size nearest to what fits the seek bar.
+pub fn State.trickplay(s: State) -> Option<bloodfin.api.Trickplay> {
+    if s.play.no_thumbnails { return .None }
+    let .Some(versions) = s.play.item.trickplay.clone() else { return .None }
+    let .Some(sizes) = versions.get_cloned(s.play.source.id.clone() ?? "") else { return .None }
+    let best: Option<bloodfin.api.Trickplay> = .None
+    for key in sizes.keys_view() {
+        let .Some(x) = sizes.get_cloned(key) else { continue }
+        if x.width <= 0 || x.height <= 0 || x.tile_width <= 0 || x.tile_height <= 0 || x.interval <= 0 || x.thumbnail_count <= 0 { continue }
+        if x.width > 4096 || x.height > 4096 || x.tile_width > 100 || x.tile_height > 100 { continue }
+        if best is .Some(old) && (old.width - TILE_W).abs() <= (x.width - TILE_W).abs() { continue }
+        best = .Some(x)
+    }
+    best
+}
+
+priv fn State.tile_at(s: State, ms: i64, t: bloodfin.api.Trickplay) -> Option<Tile> {
+    let ix = std.num.clamp(ms / t.interval, 0, t.thumbnail_count - 1)
+    let on_sheet = t.tile_width * t.tile_height
+    let place = ix % on_sheet
+    .Some(Tile {
+        url: "${s.session.url}/Videos/${s.play.item.id}/Trickplay/${t.width}/${ix / on_sheet}.jpg?mediaSourceId=${bloodfin.api.escape(s.play.source.id.clone() ?? "")}"
+        x: (place % t.tile_width * t.width).to_u32(), y: (place / t.tile_width * t.height).to_u32()
+        w: t.width.to_u32(), h: t.height.to_u32()
+    })
+}
+
+/// The sheet to ask the server for, if any: one at a time, so racing along the bar doesn't fetch them all.
+pub fn Sheets.missing(mut x: Sheets, tile: Tile) -> bool {
+    if !x.wanted.is_empty() || x.find(tile.url) is .Some(_) { return false }
+    x.wanted = tile.url.clone()
+    true
+}
+
+priv fn Sheets.find(x: Sheets, url: str) -> Option<u64> {
+    for i in 0..x.list.len() { if x.list[i].url == url { return .Some(i) } }
+    .None
+}
+
+pub fn Sheets.put(mut x: Sheets, move sheet: Decoded) {
+    if x.wanted != sheet.url { return }
+    x.wanted = ""
+    let kept: Vec<Decoded> = []
+    for i in 0..x.list.len() { if i + SHEETS > x.list.len() { kept.push(std.mem.replace(mut x.list[i], Decoded { url: "" })) } }
+    kept.push(move sheet)
+    x.list = move kept
+}
+
+/// The address of the sheet on its way.
+pub fn Sheets.fetching(x: Sheets) -> str { x.wanted.clone() }
+
+/// Forgets everything, including the sheet on its way.
+pub fn Sheets.clear(mut x: Sheets) {
+    x.list = []
+    x.wanted = ""
+}
+
+/// The pixels of `tile`, or none when its sheet isn't here or doesn't reach that far.
+pub fn Sheets.cut(x: Sheets, tile: Tile) -> Vec<u8> {
+    let .Some(at) = x.find(tile.url) else { return [] }
+    let (sw, sh) = (x.list[at].w, x.list[at].h)
+    if tile.x + tile.w > sw || tile.y + tile.h > sh { return [] }
+    let pixels: Vec<u8> = Vec.with_capacity(tile.w.to_u64() * tile.h.to_u64() * 4)
+    for y in tile.y..tile.y + tile.h {
+        let from = (y.to_u64() * sw.to_u64() + tile.x.to_u64()) * 4
+        pixels.push_bytes(x.list[at].pixels.view_of()[from..from + tile.w.to_u64() * 4])
+    }
+    pixels
+}

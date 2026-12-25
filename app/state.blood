@@ -42,6 +42,8 @@ pub enum Msg {
     SetSkip { skip: Skip }
     SetAutoplay { on: bool }
     SetQuality { mbps: u64 }
+    SetSubtitleSize { size: TextSize }
+    SetSubtitleBox { on: bool }
     // playback
     Play { id: str, from_start: bool }
     PlayAll { from: u64 }
@@ -50,6 +52,13 @@ pub enum Msg {
     SeekBy { ms: i64 }
     Scrub { at: f32, done: bool }
     CancelScrub
+    /// The pointer is over the seek bar, `at` from 0 to 1.
+    Hover { at: f32 }
+    LeaveSeekBar
+    SeekTo { ms: i64 }
+    StepChapter { by: i64 }
+    /// A click on the video itself.
+    PressVideo
     DoubleClick
     Volume { by: i64 }
     SetVolume { at: f32 }
@@ -58,6 +67,10 @@ pub enum Msg {
     OpenPanel { panel: Panel }
     PickAudio { index: i64 }
     PickSubtitle { index: i64 }
+    PickVersion { id: str }
+    SetSpeed { percent: i64 }
+    StepSpeed { by: i64 }
+    DelaySubtitles { by_ms: i64 }
     SkipSegment
     PlayNext
     PlayPrevious
@@ -80,7 +93,7 @@ pub enum Msg {
 @derive(Copy, Eq) pub enum Direction { Left, Right, Up, Down }
 /// Menus of the top bar; `Libraries` lists the ones that don't fit in it.
 @derive(Copy, Eq) pub enum Menu { None, Accounts, Libraries }
-@derive(Copy, Eq) pub enum Panel { None, Audio, Subtitles, Quality }
+@derive(Copy, Eq) pub enum Panel { None, Audio, Subtitles, SubtitleLook, Chapters, Settings, Quality, Speed, Version }
 @derive(Copy, Eq) pub enum Sort { Name, Added, Released, Rating }
 @derive(Copy, Eq) pub enum Filter { All, Unplayed, Favorites }
 @derive(Copy, Eq) pub enum Screen { Starting, Accounts, AddServer, SignIn, Main }
@@ -108,6 +121,8 @@ pub enum Tag {
     PlayNextUp { play: u64 }
     PlaybackInfo { play: u64 }
     Segments { play: u64 }
+    /// The chapters of a version, which is an item of its own.
+    VersionItem { play: u64 }
     Adjacent { play: u64 }
 }
 
@@ -228,6 +243,16 @@ pub struct Playing {
     pub buffering: bool = false
     pub muted: bool = false
     pub scrub: Option<f32> = .None
+    pub hover: Option<f32> = .None
+    /// The server has no thumbnails after all.
+    pub no_thumbnails: bool = false
+    /// The version asked for, or nothing for the server's choice.
+    pub version: str = ""
+    pub chapters: Vec<bloodfin.api.Chapter> = []
+    /// In percent. Lasts until the player closes.
+    pub speed: i64 = 100
+    /// How much later than usual subtitles show.
+    pub subtitle_delay_ms: i64 = 0
     /// The server was told that this item started and not yet that it stopped.
     pub reported: bool = false
     pub report_at_ms: u64 = 0
@@ -241,6 +266,8 @@ pub struct Playing {
     pub queue: Vec<str> = []
     pub queue_at: u64 = 0
     pub panel: Panel = .None
+    /// The last click on the video paused or resumed it, rather than closing a panel.
+    pub click_paused: bool = false
     pub stirred_ms: u64 = 0
     pub error: str = ""
 }
@@ -266,6 +293,9 @@ pub struct State {
     pub frame: u32 = native.FRAME_SYSTEM
     /// The playing video, where the window has to draw it itself.
     pub picture: ui.ImageId = ui.ImageId.none()
+    /// The seek bar's thumbnail, and which tile it shows.
+    pub thumbnail: ui.ImageId = ui.ImageId.none()
+    pub thumbnail_of: Option<Tile> = .None
     pub now_ms: u64 = 0
     /// A random device id for the next sign-in, kept topped up by the event loop.
     pub new_device: str = ""
@@ -296,4 +326,10 @@ pub fn State.page(s: State, serial: u64) -> Option<u64> {
 pub fn State.notify(mut s: State, text: str) {
     s.notice = text.clone()
     s.notice_until_ms = s.now_ms + 6000
+}
+
+/// A short confirmation of something done with a key.
+pub fn State.flash(mut s: State, text: str) {
+    s.notice = text.clone()
+    s.notice_until_ms = s.now_ms + 1500
 }

@@ -1,7 +1,7 @@
 /// The parts of Jellyfin's HTTP API that BloodFin uses.
 namespace bloodfin.api
 
-pub const VERSION: str = "0.2.1"
+pub const VERSION: str = "0.3.0"
 pub const TICKS_PER_MS: i64 = 10_000
 
 @derive(std.Json)
@@ -72,6 +72,35 @@ pub struct Person {
 
 @derive(std.Json)
 @std.Json(rename_all: "PascalCase")
+pub struct Chapter {
+    pub start_position_ticks: i64 = 0
+    pub name: Option<str> = .None
+    pub image_tag: Option<str> = .None
+}
+
+/// One of the files behind an item, such as its 4K version.
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct Version {
+    pub id: Option<str> = .None
+    pub name: Option<str> = .None
+}
+
+/// Small pictures of a video at even intervals, on sheets of `tile_width` by `tile_height` pictures.
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct Trickplay {
+    pub width: i64 = 0
+    pub height: i64 = 0
+    pub tile_width: i64 = 0
+    pub tile_height: i64 = 0
+    pub thumbnail_count: i64 = 0
+    /// Milliseconds between two pictures.
+    pub interval: i64 = 0
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
 pub struct Item {
     pub id: str = ""
     pub name: Option<str> = .None
@@ -95,6 +124,10 @@ pub struct Item {
     pub parent_backdrop_image_tags: Option<Vec<str>> = .None
     pub series_primary_image_tag: Option<str> = .None
     pub user_data: Option<UserData> = .None
+    pub chapters: Option<Vec<Chapter>> = .None
+    @std.Json(rename: "MediaSources") pub versions: Option<Vec<Version>> = .None
+    /// By version, then by width.
+    pub trickplay: Option<Map<str, Map<str, Trickplay>>> = .None
 }
 
 @derive(std.Json)
@@ -111,6 +144,7 @@ pub struct Stream {
     @std.Json(rename: "Type") pub kind: Option<str> = .None
     pub display_title: Option<str> = .None
     pub is_external: bool = false
+    pub is_text_subtitle_stream: bool = false
     pub delivery_method: Option<str> = .None
     pub delivery_url: Option<str> = .None
 }
@@ -226,6 +260,13 @@ pub fn Item.progress(i: Item) -> f32 {
     (i.position_ms().to_f64() / total.to_f64()).to_f32()
 }
 
+pub fn Chapter.start_ms(c: Chapter) -> i64 { c.start_position_ticks / TICKS_PER_MS }
+/// `ix` is its place among the item's chapters.
+pub fn Chapter.title(c: Chapter, ix: u64) -> str {
+    let name = c.name.clone() ?? ""
+    if name.is_empty() { "Chapter ${ix + 1}" } else { name }
+}
+
 /// "S1:E2" for an episode.
 pub fn Item.episode_code(i: Item) -> str {
     let .Some(episode) = i.index_number else { return "" }
@@ -271,9 +312,11 @@ pub fn Item.wide(i: Item) -> Option<ImageRef> {
     i.own_primary()
 }
 
-/// What mpv can play, so the server only converts when `max_bitrate` demands it.
-pub fn playback_request(max_bitrate: u64, start_ms: i64, audio: Option<i64>, subtitle: Option<i64>) -> str {
+/// What mpv can play, so the server only converts when `max_bitrate` demands it. An empty `version`
+/// lets the server choose.
+pub fn playback_request(version: str, max_bitrate: u64, start_ms: i64, audio: Option<i64>, subtitle: Option<i64>) -> str {
     let out = "{\"AutoOpenLiveStream\":true,\"StartTimeTicks\":${start_ms * TICKS_PER_MS},\"MaxStreamingBitrate\":$max_bitrate"
+    if !version.is_empty() { out.push(",\"MediaSourceId\":${std.json.encode(version)}") }
     if audio is .Some(index) { out.push(",\"AudioStreamIndex\":$index") }
     if subtitle is .Some(index) { out.push(",\"SubtitleStreamIndex\":$index") }
     out.push(",\"DeviceProfile\":{\"Name\":\"BloodFin\",\"MaxStreamingBitrate\":$max_bitrate,\"MaxStaticBitrate\":$max_bitrate,")

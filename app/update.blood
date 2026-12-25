@@ -62,6 +62,14 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.push(.Save)
         }
         .SetQuality { mbps } => s.set_quality(mbps)
+        .SetSubtitleSize { size } => {
+            s.saved.settings.subtitle_size = size
+            s.apply_subtitle_look()
+        }
+        .SetSubtitleBox { on } => {
+            s.saved.settings.subtitle_box = on
+            s.apply_subtitle_look()
+        }
 
         .Play { id, from_start } => s.play(id, from_start)
         .PlayAll { from } => s.play_all(from)
@@ -70,9 +78,24 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SeekBy { ms } => s.seek_by(ms)
         .Scrub { at, done } => s.scrub(at, done)
         .CancelScrub => { s.play.scrub = .None }
+        .Hover { at } => {
+            s.stir()
+            s.play.hover = .Some(at)
+        }
+        .LeaveSeekBar => { s.play.hover = .None }
+        .SeekTo { ms } => {
+            s.stir()
+            s.play.panel = .None
+            s.seek_to(ms)
+        }
+        .StepChapter { by } => s.step_chapter(by)
+        .PressVideo => {
+            s.play.click_paused = s.play.panel is .None
+            if s.play.click_paused { s.toggle_pause() } else { s.play.panel = .None }
+        }
         .DoubleClick => {
             // the first click already paused or resumed.
-            s.toggle_pause()
+            if s.play.click_paused { s.toggle_pause() }
             s.toggle_fullscreen(mut cmds)
         }
         .Volume { by } => s.set_volume(s.saved.settings.volume + by)
@@ -82,9 +105,19 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .OpenPanel { panel } => {
             s.stir()
             s.play.panel = if s.play.panel == panel { .None } else { panel }
+            if s.play.panel is .Chapters && s.chapter_at(s.play.position_ms) is .Some(ix) {
+                s.focus = ui.key("playing").child("player").child("panel-place").child("panel").child("choices").child("c$ix")
+            }
         }
         .PickAudio { index } => s.pick_audio(index)
         .PickSubtitle { index } => s.pick_subtitle(index)
+        .PickVersion { id } => s.pick_version(id)
+        .SetSpeed { percent } => {
+            s.play.panel = .None
+            s.set_speed(percent)
+        }
+        .StepSpeed { by } => s.step_speed(by)
+        .DelaySubtitles { by_ms } => s.delay_subtitles(by_ms)
         .SkipSegment => s.skip_segment()
         .PlayNext => s.play_next()
         .PlayPrevious => s.play_previous()
@@ -124,7 +157,7 @@ priv fn State.toggle_fullscreen(mut s: State, mut cmds: ui.Cmds<Msg>) {
 /// Backs out of the innermost thing that is open.
 priv fn State.escape(mut s: State, mut cmds: ui.Cmds<Msg>) {
     if s.play.active {
-        if !(s.play.panel is .None) { s.play.panel = .None } else if s.fullscreen {
+        if !(s.play.panel is .None) { s.play.panel = s.play.panel.parent() } else if s.fullscreen {
             s.fullscreen = false
             cmds.fullscreen()
         } else { s.close_player() }

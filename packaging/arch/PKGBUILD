@@ -1,6 +1,6 @@
 # packages the released .deb. while the repo is private, download that next to this file first.
 pkgname=bloodfin-bin
-pkgver=0.2.1
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="Native Jellyfin client"
 arch=(x86_64)
@@ -14,7 +14,7 @@ conflicts=(bloodfin)
 options=(!strip !debug)
 source=("$url/releases/download/v$pkgver/bloodfin_${pkgver}_amd64.deb")
 noextract=("bloodfin_${pkgver}_amd64.deb")
-sha256sums=('2a5c69772e4eae85e3db4408331b0123afd8a61ababb2aa56b14a150622fea9d')
+sha256sums=('64d483c3a0cfece00045a74610975be5a56407f20a4bbab961f963a9709138d2')
 
 package() {
     bsdtar -xOf "bloodfin_${pkgver}_amd64.deb" data.tar.xz | bsdtar -xJf - -C "$pkgdir"

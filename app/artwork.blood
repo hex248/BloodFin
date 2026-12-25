@@ -28,6 +28,8 @@ pub struct DecodeJob {
     pub bytes: Vec<u8>
     pub w: u32
     pub h: u32
+    /// A sheet of thumbnails, wanted as it is.
+    pub sheet: bool = false
 }
 
 pub struct Decoded {
@@ -35,6 +37,7 @@ pub struct Decoded {
     pub w: u32 = 0
     pub h: u32 = 0
     pub pixels: Vec<u8> = []
+    pub sheet: bool = false
 }
 
 pub linear struct Gallery {
@@ -129,11 +132,12 @@ priv fn Gallery.make_room(mut g: Gallery, mut window: ui.Window) needs { ui.Wind
 pub fn decode_picture(job: DecodeJob) -> Decoded {
     try {
         let whole = image.decode(job.bytes, image.Caps.default())?
+        if job.sheet { return Decoded { url: job.url.clone(), w: whole.w, h: whole.h, pixels: whole.pixels.clone(), sheet: true } }
         let cut = crop_to_shape(whole, job.w, job.h)
         // the server never enlarges, but it may ignore the size, as it does for user pictures.
         let fitted = if cut.w > job.w * 3 / 2 { image.resize(cut, job.w, job.h)? } else { move cut }
         Decoded { url: job.url.clone(), w: fitted.w, h: fitted.h, pixels: fitted.pixels.clone() }
-    } catch { _ => Decoded { url: job.url.clone() } }
+    } catch { _ => Decoded { url: job.url.clone(), sheet: job.sheet } }
 }
 
 /// The largest centred part of `source` with the proportions of `w` by `h`.

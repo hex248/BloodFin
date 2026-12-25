@@ -21,6 +21,9 @@ pub struct Server {
 @derive(std.Json, Copy, Eq)
 pub enum Skip { Ask, Auto, Off }
 
+@derive(std.Json, Copy, Eq)
+pub enum TextSize { Small, Normal, Large, Huge }
+
 @derive(std.Json)
 pub struct Settings {
     pub volume: i64 = 100
@@ -28,6 +31,9 @@ pub struct Settings {
     pub max_mbps: u64 = 0
     pub autoplay_next: bool = true
     pub skip: Skip = .Ask
+    pub subtitle_size: TextSize = .Normal
+    /// A dark box behind subtitles instead of an outline around them.
+    pub subtitle_box: bool = false
 }
 
 @derive(std.Json)

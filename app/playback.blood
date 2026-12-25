@@ -5,6 +5,8 @@ priv const REPORT_EVERY_MS: u64 = 10_000
 priv const CONTROLS_MS: u64 = 3_000
 /// Without marked credits, the next episode is offered this long before the end.
 priv const NEXT_UP_MS: i64 = 30_000
+/// Going back from later in a chapter than this returns to its start.
+priv const CHAPTER_AGAIN_MS: i64 = 3_000
 /// Bits per second when the user asks for the original quality.
 priv const ORIGINAL_BITRATE: u64 = 1_000_000_000
 
@@ -42,8 +44,9 @@ priv fn State.begin(mut s: State, id: str, move queue: Vec<str>, queue_at: u64, 
     s.report_stop()
     s.serial += 1
     s.menu = .None
-    let muted = s.play.muted
-    s.play = Playing { active: true, serial: s.serial, status: .Loading, queue: move queue, queue_at, stirred_ms: s.now_ms, muted }
+    let (muted, speed) = (s.play.muted, s.play.speed)
+    if s.play.subtitle_delay_ms != 0 { s.push(.Set { name: "sub-delay", value: "0" }) }
+    s.play = Playing { active: true, serial: s.serial, status: .Loading, queue: move queue, queue_at, stirred_ms: s.now_ms, muted, speed }
     if from_start { s.play.position_ms = START_OVER }
     s.get(.PlayItem { play: s.serial }, "/Items/$id?userId=${s.session.user}")
 }
@@ -54,7 +57,7 @@ priv const START_OVER: i64 = -1
 /// Asks the server how to stream the current item from `position_ms`.
 priv fn State.request_stream(mut s: State) {
     let limit = if s.saved.settings.max_mbps == 0 { ORIGINAL_BITRATE } else { s.saved.settings.max_mbps * 1_000_000 }
-    let body = bloodfin.api.playback_request(limit, s.play.position_ms, s.play.audio, s.play.subtitle)
+    let body = bloodfin.api.playback_request(s.play.version, limit, s.play.position_ms, s.play.audio, s.play.subtitle)
     s.play.status = .Loading
     // the old stream may play on until the new one arrives, but its news no longer counts.
     s.play.load = 0
@@ -64,13 +67,17 @@ priv fn State.request_stream(mut s: State) {
 /// Answers about playback. False when `tag` is for someone else.
 pub fn State.on_play_answer(mut s: State, tag: Tag, status: i64, body: [u8]) -> bool {
     let serial = match tag {
-        .PlayItem { play } | .PlayNextUp { play } | .PlaybackInfo { play } | .Segments { play } | .Adjacent { play } => play
+        .PlayItem { play } | .PlayNextUp { play } | .PlaybackInfo { play } | .Segments { play } | .VersionItem { play } | .Adjacent { play } => play
         _ => return false
     }
     if !s.play.active || s.play.serial != serial { return true }
     match tag {
         .Segments { .. } => {
             if status == 200 && bloodfin.api.parse<bloodfin.api.Segments>(body) is .Some(found) { s.play.segments = found.items.clone() }
+            return true
+        }
+        .VersionItem { .. } => {
+            if status == 200 && bloodfin.api.parse<bloodfin.api.Item>(body) is .Some(item) && item.id == s.play.version { s.play.chapters = item.chapters.clone() ?? [] }
             return true
         }
         .Adjacent { .. } => {
@@ -118,6 +125,7 @@ priv fn State.on_play_item(mut s: State, move item: bloodfin.api.Item) {
     }
     if s.play.position_ms == START_OVER || s.play.queue_at > 0 { s.play.position_ms = 0 } else { s.play.position_ms = item.position_ms() }
     s.play.duration_ms = item.runtime_ms()
+    s.play.chapters = item.chapters.clone() ?? []
     s.play.item = move item
     s.request_stream()
     s.get(.Segments { play }, "/MediaSegments/${s.play.item.id}")
@@ -240,6 +248,94 @@ priv fn State.apply_tracks(mut s: State) {
     s.push(.Set { name: "sid", value: "no" })
 }
 
+/// Plays another file of the same item from the same place.
+pub fn State.pick_version(mut s: State, id: str) {
+    s.play.panel = .None
+    if s.play.source.id == .Some(id.clone()) { return }
+    let play = s.play.serial
+    s.play.version = id.clone()
+    // its tracks, timing and cut can all be different.
+    s.play.audio = .None
+    s.play.subtitle = .None
+    s.play.segments = []
+    s.play.skipped = []
+    s.play.chapters = []
+    s.play.no_thumbnails = false
+    if s.play.subtitle_delay_ms != 0 { s.delay_subtitles(-s.play.subtitle_delay_ms) }
+    s.request_stream()
+    s.get(.Segments { play }, "/MediaSegments/${bloodfin.api.escape(id)}")
+    s.get(.VersionItem { play }, "/Items/${bloodfin.api.escape(id)}?userId=${s.session.user}")
+}
+
+/// What mpv calls the look of subtitles chosen in the settings.
+pub fn subtitle_look(settings: Settings) -> Vec<(str, str)> {
+    let scale = match settings.subtitle_size {
+        .Small => "0.75"
+        .Normal => "1"
+        .Large => "1.3"
+        .Huge => "1.7"
+    }
+    // older versions of mpv have no style, and draw a box as soon as it has a color.
+    if settings.subtitle_box {
+        [("sub-scale", scale), ("sub-back-color", "#B0000000"), ("sub-border-style", "background-box")]
+    } else {
+        [("sub-scale", scale), ("sub-back-color", "#00000000"), ("sub-border-style", "outline-and-shadow")]
+    }
+}
+
+pub fn State.apply_subtitle_look(mut s: State) {
+    s.stir()
+    s.push(.Save)
+    if !s.play.active { return }
+    for (name, value) in subtitle_look(s.saved.settings) { s.push(.Set { name: name.clone(), value: value.clone() }) }
+}
+
+pub fn State.delay_subtitles(mut s: State, by_ms: i64) {
+    if (s.play.subtitle ?? -1) < 0 && s.play.subtitle_delay_ms == 0 { return }
+    s.stir()
+    s.play.subtitle_delay_ms = std.num.clamp(s.play.subtitle_delay_ms + by_ms, -60_000, 60_000)
+    let ms = s.play.subtitle_delay_ms
+    s.push(.Set { name: "sub-delay", value: "${if ms < 0 { "-" } else { "" }}${ms.abs() / 1000}.${three_digits(ms.abs() % 1000)}" })
+    if s.play.panel is .None { s.flash("Subtitles ${delay_name(ms)}") }
+}
+
+/// "0.3 s later"
+pub fn delay_name(ms: i64) -> str {
+    if ms == 0 { return "on time" }
+    "${ms.abs() / 1000}.${ms.abs() % 1000 / 100} s ${if ms < 0 { "earlier" } else { "later" }}"
+}
+
+pub const SPEEDS: [i64; 7] = [50, 75, 100, 125, 150, 175, 200]
+
+/// "1.25×"
+pub fn speed_name(percent: i64) -> str {
+    let part = percent % 100
+    if part == 0 { "${percent / 100}×" } else if part % 10 == 0 { "${percent / 100}.${part / 10}×" } else { "${percent / 100}.$part×" }
+}
+
+pub fn State.set_speed(mut s: State, percent: i64) {
+    s.stir()
+    s.play.speed = percent
+    s.push(.Set { name: "speed", value: "${percent / 100}.${three_digits(percent % 100 * 10)}" })
+}
+
+pub fn State.step_speed(mut s: State, by: i64) {
+    let at: i64 = 0
+    for i in 0..SPEEDS.len() { if SPEEDS[i] <= s.play.speed { at = i.to_i64() } }
+    let to = std.num.clamp(at + by, 0, SPEEDS.len().to_i64() - 1)
+    s.set_speed(SPEEDS[to.to_u64()])
+    s.flash("Speed ${speed_name(s.play.speed)}")
+}
+
+/// The panel that closing this one goes back to.
+pub fn Panel.parent(p: Panel) -> Panel {
+    match p {
+        .Quality | .Speed | .Version => .Settings
+        .SubtitleLook => .Subtitles
+        _ => .None
+    }
+}
+
 pub fn State.set_quality(mut s: State, mbps: u64) {
     s.play.panel = .None
     if s.saved.settings.max_mbps == mbps { return }
@@ -250,7 +346,11 @@ pub fn State.set_quality(mut s: State, mbps: u64) {
 
 // controls
 
-pub fn State.stir(mut s: State) { s.play.stirred_ms = s.now_ms }
+pub fn State.stir(mut s: State) {
+    // the seek bar was gone, so nobody said when the pointer left it.
+    if !s.controls_shown() { s.play.hover = .None }
+    s.play.stirred_ms = s.now_ms
+}
 
 pub fn State.controls_shown(s: State) -> bool {
     s.play.paused || !(s.play.status is .Playing) || !(s.play.panel is .None) || s.play.scrub is .Some(_)
@@ -272,6 +372,27 @@ pub fn State.seek_to(mut s: State, ms: i64) {
     s.push(.Command { words: ["seek", "${to / 1000}.${three_digits(to % 1000)}", "absolute"] })
     s.push(.MediaProgress { seeked: true })
     s.play.report_at_ms = s.now_ms
+}
+
+/// Which chapter is playing at `ms`.
+pub fn State.chapter_at(s: State, ms: i64) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..s.play.chapters.len() { if s.play.chapters[i].start_ms() <= ms { found = .Some(i) } }
+    found
+}
+
+/// Goes to the next chapter, or to the start of this one and then the one before.
+pub fn State.step_chapter(mut s: State, by: i64) {
+    if s.play.chapters.is_empty() || !(s.play.status is .Playing) { return }
+    s.stir()
+    let at = if s.chapter_at(s.play.position_ms) is .Some(i) { i.to_i64() } else { -1 }
+    let into = if at >= 0 { s.play.position_ms - s.play.chapters[at.to_u64()].start_ms() } else { 0 }
+    let to = if by < 0 && into > CHAPTER_AGAIN_MS { at } else { at + by }
+    if to >= s.play.chapters.len().to_i64() { return }
+    if to < 0 { s.seek_to(0); return }
+    let chapter = s.play.chapters[to.to_u64()].clone()
+    s.seek_to(chapter.start_ms())
+    s.flash(chapter.title(to.to_u64()))
 }
 
 priv fn three_digits(n: i64) -> str { if n < 10 { "00$n" } else if n < 100 { "0$n" } else { "$n" } }

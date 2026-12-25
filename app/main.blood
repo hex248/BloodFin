@@ -15,6 +15,9 @@ priv struct Desk {
     pictures: Map<u32, Shown>
     /// Pictures still to be asked for.
     waiting: Vec<Shown> = []
+    sheets: Sheets = Sheets {}
+    /// The request for the sheet on its way.
+    sheet: u32 = 0
     dir: str
     cursor_hidden: bool = false
     player_open: bool = false
@@ -87,9 +90,10 @@ priv fn run(jobs: std.sync.Channel<DecodeJob>, done: std.sync.Channel<Decoded>) 
         let news = drain_native(mut s, mut desk, mut g, jobs)
         if s.play.active && read_player(mut s) { news = true }
         if desk.player_open && show_frame(mut s, handle) { news = true }
-        if put_pictures(mut r, mut g, done) { news = true }
+        if put_pictures(mut s, mut desk, mut r, mut g, done) { news = true }
         take_step(mut s, mut r)
         settle(mut s, mut r, mut desk, mut g, jobs)
+        if show_thumbnail(mut s, mut desk, mut r) { news = true }
         if news { r.invalidate(ui.app.MAIN) }
     }
     // the window may be gone, but a last report or a cleared token can still be on its way.
@@ -171,6 +175,7 @@ priv fn perform(mut s: State, mut desk: Desk, handle: u64, info: ui.WindowInfo, 
             if native.PlayerHost.open(handle, info.w.to_u32(), info.h.to_u32()) == 0 {
                 desk.player_open = true
                 set_player("volume", "${s.saved.settings.volume}")
+                for (name, value) in subtitle_look(s.saved.settings) { set_player(name, value) }
             } else {
                 s.close_player()
                 s.notify("The video player couldn't start.")
@@ -219,6 +224,12 @@ priv fn drain_native(mut s: State, mut desk: Desk, mut g: Gallery, jobs: std.syn
                     if event.status == 200 {
                         let _ = jobs.send(DecodeJob { url: want.url.clone(), bytes: event.body.clone(), w: want.w, h: want.h })
                     } else { g.fail(want.url) }
+                } else if event.id == desk.sheet {
+                    desk.sheet = 0
+                    let url = desk.sheets.fetching()
+                    if event.status == 200 {
+                        let _ = jobs.send(DecodeJob { url, bytes: event.body.clone(), w: 0, h: 0, sheet: true })
+                    } else { put_sheet(mut s, mut desk, Decoded { url }) }
                 } else if desk.requests.remove(event.id) is .Some(pending) && pending.era == s.era {
                     s.on_answer(pending.tag, event.status, event.context, event.body)
                 }
@@ -265,10 +276,45 @@ priv fn show_frame(mut s: State, handle: u64) -> bool needs { native.PlayerHost 
     true
 }
 
-priv fn put_pictures(mut r: ui.app.Runner<ui.app.Main, Msg>, mut g: Gallery, done: std.sync.Channel<Decoded>) -> bool needs { ui.WindowHost } {
+/// Shows the thumbnail for where the user points along the seek bar, and asks for its sheet if need
+/// be. True when it changed.
+priv fn show_thumbnail(mut s: State, mut desk: Desk, mut r: ui.app.Runner<ui.app.Main, Msg>) -> bool needs { ui.WindowHost, native.HttpHost } {
+    if !s.play.active { desk.sheets.clear() }
+    let tile = s.wanted_tile()
+    if tile is .Some(want) && desk.sheet == 0 && desk.sheets.missing(want) {
+        let auth = "Authorization: ${bloodfin.api.authorization(s.session.device, s.session.token)}"
+        desk.sheet = native.HttpHost.start(b"GET", std.bytes.of_str(want.url), std.bytes.of_str(auth), [], REQUEST_MS)
+        if desk.sheet == 0 { put_sheet(mut s, mut desk, Decoded { url: want.url.clone() }) }
+    }
+    // the last one stays while its box fades out.
+    if tile == s.thumbnail_of || (tile is .None && s.play.active) { return false }
+    let old = s.thumbnail
+    s.thumbnail = ui.ImageId.none()
+    s.thumbnail_of = .None
+    if tile is .Some(want) {
+        let pixels = desk.sheets.cut(want)
+        if !pixels.is_empty() {
+            let _ = r.with_window(ui.app.MAIN) { mut window => s.thumbnail = window.upload_image(pixels, want.w.to_u64(), want.h.to_u64()) }
+            s.thumbnail_of = .Some(want.clone())
+        }
+    }
+    if !old.is_none() { let _ = r.with_window(ui.app.MAIN) { mut window => window.release_image(old) } }
+    !old.is_none() || !s.thumbnail.is_none()
+}
+
+priv fn put_sheet(mut s: State, mut desk: Desk, move sheet: Decoded) {
+    if sheet.pixels.is_empty() { s.play.no_thumbnails = true }
+    desk.sheets.put(move sheet)
+}
+
+priv fn put_pictures(mut s: State, mut desk: Desk, mut r: ui.app.Runner<ui.app.Main, Msg>, mut g: Gallery, done: std.sync.Channel<Decoded>) -> bool needs { ui.WindowHost } {
     let any = false
     while done.try_recv() is .Ok(picture) {
         any = true
+        if picture.sheet {
+            put_sheet(mut s, mut desk, move picture)
+            continue
+        }
         let _ = r.with_window(ui.app.MAIN) { mut window => g.put(mut window, picture) }
     }
     any
@@ -290,6 +336,7 @@ priv fn take_step(mut s: State, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { 
     let scrolled = is_scrolled(window.session.scene)
     let focused = window.session.scene.focused()
     let ready = window.session.scene.slab.v.decl.find(s.focus) is .Some(_)
+    if ready && s.play.panel is .Chapters { center(mut window.session.scene, s.focus) }
     r.restore_slot(slot, move window)
     if focused != s.focused {
         s.focused = focused

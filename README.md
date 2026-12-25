@@ -124,18 +124,21 @@ The Build workflow makes the packages for every system on GitHub, and plays a fi
 
 ## Keys
 
-| Key           | Anywhere           | While playing                  |
-| ------------- | ------------------ | ------------------------------ |
-| Arrows        | Move between items | Seek 10 seconds, change volume |
-| Enter         | Open               |                                |
-| Escape        | Back               | Leave full screen, then stop   |
-| `/`, Ctrl/Cmd+K | Search             |                                |
-| Space or `k`  |                    | Pause                          |
-| `f` or F11    |                    | Full screen                    |
-| `a`, `c`      |                    | Audio, subtitles               |
-| `m`           |                    | Mute                           |
-| `s`           |                    | Skip intro or credits          |
-| `n`, `p`      |                    | Next, previous                 |
+| Key                           | Anywhere           | While playing                  |
+| ----------------------------- | ------------------ | ------------------------------ |
+| Arrows                        | Move between items | Seek 10 seconds, change volume |
+| Enter                         | Open               |                                |
+| Escape                        | Back               | Leave full screen, then stop   |
+| `/`, Ctrl/Cmd+K               | Search             |                                |
+| Space or `k`                  |                    | Pause                          |
+| `f` or F11                    |                    | Full screen                    |
+| `a`, `c`                      |                    | Audio, subtitles               |
+| `m`                           |                    | Mute                           |
+| `s`                           |                    | Skip intro or credits          |
+| `n`, `p`                      |                    | Next, previous                 |
+| Ctrl+Left/Right, Page Up/Down |                    | Previous, next chapter         |
+| `[`, `]`                      |                    | Slower, faster                 |
+| `z`, `x`                      |                    | Subtitles earlier, later       |
 
 ## Development
 

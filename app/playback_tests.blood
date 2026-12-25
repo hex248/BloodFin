@@ -397,3 +397,161 @@ test "a converted stream with its own key gets no authorization header" {
     for x in s.out { if x is .Load { auth, .. } { seen = true; assert auth.is_empty() } }
     assert seen
 }
+
+/// Chapters at 0:00, 10:00 and 20:00 without a name for the last, and two versions of the film.
+priv const RICH: str = r#"{"Id":"m1","Name":"Film","Type":"Movie","RunTimeTicks":18000000000,"MediaSources":[{"Id":"src","Name":"1080p"},{"Id":"big","Name":"4K"}],"Chapters":[{"StartPositionTicks":0,"Name":"Opening"},{"StartPositionTicks":6000000000,"Name":"Middle"},{"StartPositionTicks":12000000000}],"Trickplay":{"src":{"320":{"Width":320,"Height":180,"TileWidth":10,"TileHeight":10,"ThumbnailCount":180,"Interval":10000},"1280":{"Width":1280,"Height":720,"TileWidth":10,"TileHeight":10,"ThumbnailCount":180,"Interval":10000}}}}"#
+
+priv fn watching_film() -> State {
+    let s = signed_in()
+    watch(mut s, "m1", RICH, DIRECT)
+    s.out = []
+    s
+}
+
+test "stepping through chapters returns to the start of this one before the one before" {
+    let s = watching_film()
+    read_player_at(mut s, .Playing, 605_000)
+    s.out = []
+    tell(mut s, .StepChapter { by: -1 })
+    assert told(s) == "seek,600.000,absolute " && s.notice == "Middle"
+    tell(mut s, .StepChapter { by: -1 })
+    tell(mut s, .StepChapter { by: -1 })
+    assert s.play.position_ms == 0
+    tell(mut s, .StepChapter { by: 1 })
+    tell(mut s, .StepChapter { by: 1 })
+    assert s.play.position_ms == 1_200_000 && s.notice == "Chapter 3"
+    s.out = []
+    tell(mut s, .StepChapter { by: 1 })
+    assert s.out.is_empty()
+}
+
+test "chapter marks leave out the first and those too close together" {
+    let chapters: Vec<bloodfin.api.Chapter> = []
+    for seconds in [0i64, 50, 51, 99] { chapters.push(bloodfin.api.Chapter { start_position_ticks: seconds * 10_000_000 }) }
+    let marks = chapter_marks(chapters, 100_000, 200.0)
+    assert marks.len() == 1 && marks[0] == 100.0
+    assert chapter_marks(chapters, 0, 200.0).is_empty()
+}
+
+test "speed carries over to the next item and ends with the player" {
+    let s = watching_episode()
+    tell(mut s, .StepSpeed { by: 1 })
+    tell(mut s, .SetSpeed { percent: 175 })
+    assert told(s) == "speed=1.250 speed=1.750 " && speed_name(125) == "1.25×" && speed_name(150) == "1.5×" && speed_name(200) == "2×"
+    for _ in 0..3 { tell(mut s, .StepSpeed { by: 1 }) }
+    assert s.play.speed == 200
+    tell(mut s, .PlayNext)
+    assert s.play.speed == 200
+    tell(mut s, .ClosePlayer)
+    assert s.play.speed == 100
+}
+
+test "a subtitle delay adds up, and is gone for the next item" {
+    let s = watching_episode()
+    tell(mut s, .DelaySubtitles { by_ms: -100 })
+    tell(mut s, .DelaySubtitles { by_ms: -1_000 })
+    assert told(s) == "sub-delay=-0.100 sub-delay=-1.100 " && delay_name(s.play.subtitle_delay_ms) == "1.1 s earlier"
+    s.out = []
+    tell(mut s, .PlayNext)
+    assert told(s) == "sub-delay=0 " && s.play.subtitle_delay_ms == 0
+    // nothing to delay without subtitles.
+    s.play.subtitle = .Some(-1)
+    s.out = []
+    tell(mut s, .DelaySubtitles { by_ms: 100 })
+    assert s.out.is_empty()
+}
+
+test "the look of subtitles is saved and applied at once" {
+    let s = watching_film()
+    tell(mut s, .SetSubtitleSize { size: .Large })
+    tell(mut s, .SetSubtitleBox { on: true })
+    assert told(s).ends_with("sub-scale=1.3 sub-back-color=#B0000000 sub-border-style=background-box ")
+    assert s.out[0] is .Save
+}
+
+test "another version plays on from here with its own tracks and chapters" {
+    let s = watching_film()
+    read_player_at(mut s, .Playing, 605_000)
+    tell(mut s, .PickAudio { index: 2 })
+    s.out = []
+    tell(mut s, .PickVersion { id: "src" })
+    assert s.out.is_empty()
+    tell(mut s, .PickVersion { id: "big" })
+    let play = s.play.serial
+    let sent = request(s, .PlaybackInfo { play })
+    assert sent.contains(r#""MediaSourceId":"big""#) && sent.contains(r#""StartTimeTicks":6050000000,"#) && !sent.contains("AudioStreamIndex")
+    assert request(s, .Segments { play }).contains("/MediaSegments/big") && s.play.chapters.is_empty()
+    answer(mut s, .VersionItem { play }, 200, r#"{"Id":"big","Chapters":[{"StartPositionTicks":0},{"StartPositionTicks":50}]}"#)
+    answer(mut s, .PlaybackInfo { play }, 200, DIRECT.replace(r#""Id":"src""#, r#""Id":"big""#))
+    assert s.play.chapters.len() == 2 && loads(s).contains("mediaSourceId=big&") && loads(s).ends_with(" @605000 ")
+    assert s.play.item.id == "m1" && s.trickplay() is .None
+}
+
+test "pointing at the seek bar picks a thumbnail from the sheet that holds it" {
+    let s = watching_film()
+    assert s.wanted_tile() is .None
+    tell(mut s, .Hover { at: 0.0 })
+    let .Some(first) = s.wanted_tile() else { assert false; return }
+    assert first.url == "https://den/Videos/m1/Trickplay/320/0.jpg?mediaSourceId=src" && first.x == 0 && first.y == 0
+    // 20:30 is picture 123: the third row of the second sheet, fourth from the left.
+    tell(mut s, .Scrub { at: 1230.0 / 1800.0, done: false })
+    let .Some(later) = s.wanted_tile() else { assert false; return }
+    assert later.url.contains("/320/1.jpg?") && later.x == 960 && later.y == 360 && later.w == 320 && later.h == 180
+    tell(mut s, .CancelScrub)
+    tell(mut s, .Hover { at: 1.0 })
+    let .Some(end) = s.wanted_tile() else { assert false; return }
+    assert end.x == 2880 && end.y == 1260
+    tell(mut s, .LeaveSeekBar)
+    assert s.wanted_tile() is .None
+}
+
+test "sheets arrive one at a time, and a tile past the edge of its sheet is empty" {
+    let sheets = Sheets {}
+    let tile = Tile { url: "a", x: 1, y: 1, w: 1, h: 1 }
+    assert sheets.missing(tile) && !sheets.missing(Tile { url: "b", x: 0, y: 0, w: 1, h: 1 }) && sheets.cut(tile).is_empty()
+    let pixels: Vec<u8> = []
+    for i in 0..16 { pixels.push(i.to_u8()) }
+    sheets.put(Decoded { url: "late", w: 2, h: 2, pixels: pixels.clone() })
+    assert sheets.missing(tile) == false
+    sheets.put(Decoded { url: "a", w: 2, h: 2, pixels: move pixels })
+    let cut = sheets.cut(tile)
+    assert cut.len() == 4 && cut[0] == 12
+    assert sheets.cut(Tile { url: "a", x: 2, y: 0, w: 1, h: 1 }).is_empty()
+    for name in ["b", "c", "d"] {
+        assert sheets.missing(Tile { url: name.clone(), x: 0, y: 0, w: 1, h: 1 })
+        sheets.put(Decoded { url: name.clone() })
+    }
+    assert sheets.cut(tile).is_empty()
+}
+
+test "escape leaves an inner panel for the one it came from" {
+    let s = watching_film()
+    tell(mut s, .OpenPanel { panel: .Settings })
+    tell(mut s, .OpenPanel { panel: .Speed })
+    tell(mut s, .Escape)
+    assert s.play.panel is .Settings
+    tell(mut s, .Escape)
+    assert s.play.panel is .None && s.play.active
+}
+
+test "a click on the video closes an open panel instead of pausing" {
+    let s = watching_film()
+    tell(mut s, .OpenPanel { panel: .Audio })
+    tell(mut s, .PressVideo)
+    tell(mut s, .DoubleClick)
+    assert s.play.panel is .None && told(s).is_empty() && s.fullscreen
+    tell(mut s, .PressVideo)
+    assert told(s) == "pause=yes "
+}
+
+test "pointing at the seek bar is forgotten once the controls hide, and waits behind a panel" {
+    let s = watching_film()
+    tell(mut s, .Hover { at: 0.5 })
+    tell(mut s, .OpenPanel { panel: .Chapters })
+    assert s.pointed() is .None
+    tell(mut s, .Escape)
+    assert s.pointed() == .Some(0.5)
+    s.now_ms += 10_000
+    tell(mut s, .Stir)
+    assert s.pointed() is .None && s.controls_shown()
+}
