@@ -1,0 +1,54 @@
+#!/bin/bash
+# starts a throwaway jellyfin with one film, for the smoke test on a build machine.
+set -euo pipefail
+dir=${1:?usage: server DIR}
+mkdir -p "$dir/media/Red Tide (2021)"
+cd "$dir"
+here=$(pwd)
+base=https://repo.jellyfin.org/files/server
+case $(uname -s) in
+Darwin)
+    name=$(curl -fsSL $base/macos/latest-stable/arm64/ | grep -oE 'jellyfin_[0-9.]+-arm64\.tar\.xz' | head -1)
+    curl -fsSL "$base/macos/latest-stable/arm64/$name" | tar xJ
+    ffmpeg=$(command -v ffmpeg)
+    server=$(find . -type f -name jellyfin -perm -u+x | head -1)
+    ;;
+*)
+    name=$(curl -fsSL $base/windows/latest-stable/amd64/ | grep -oE 'jellyfin_[0-9.]+-amd64\.zip' | head -1)
+    curl -fsSL "$base/windows/latest-stable/amd64/$name" -o server.zip
+    7z x -y -bso0 server.zip
+    here=$(cygpath -m "$here")
+    ffmpeg=$here/jellyfin/ffmpeg.exe
+    server=./jellyfin/jellyfin.exe
+    ;;
+esac
+film="$here/media/Red Tide (2021)/Red Tide (2021).mkv"
+"$ffmpeg" -v error -y -f lavfi -i testsrc2=s=1280x720:r=24:d=600 -f lavfi -i sine=440:d=600 \
+    -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac "$film"
+printf '<movie><title>Red Tide</title><year>2021</year><plot>A test film.</plot></movie>' > "${film%.mkv}.nfo"
+"$ffmpeg" -v error -y -f lavfi -i gradients=s=1280x720:c0=0x802020:c1=0x101040 -frames:v 1 "${film%/*}/backdrop.jpg"
+"$ffmpeg" -v error -y -f lavfi -i gradients=s=400x600:c0=0x208020:c1=0x401010 -frames:v 1 "${film%/*}/poster.jpg"
+
+"$server" --datadir "$here/data" --ffmpeg "$ffmpeg" --nowebclient > server.log 2>&1 &
+url=http://localhost:8096
+for _ in $(seq 90); do
+    curl -fs $url/System/Info/Public 2>/dev/null | grep -q '"StartupWizardCompleted":false' && break
+    sleep 1
+done
+post() { curl -fsS --retry 5 --retry-all-errors --retry-delay 2 -H 'Content-Type: application/json' "$@"; }
+who='Authorization: MediaBrowser Client="smoke", Device="smoke", DeviceId="smoke", Version="1"'
+post $url/Startup/Configuration -d '{"UICulture":"en-US","MetadataCountryCode":"US","PreferredMetadataLanguage":"en"}'
+curl -fsS --retry 5 --retry-all-errors $url/Startup/User > /dev/null
+post $url/Startup/User -d '{"Name":"alice","Password":"alice-pass"}'
+post -X POST $url/Startup/Complete
+token=$(post $url/Users/AuthenticateByName -H "$who" -d '{"Username":"alice","Pw":"alice-pass"}' | sed -E 's/.*"AccessToken":"([^"]+)".*/\1/')
+post -X POST -G "$url/Library/VirtualFolders" --data-urlencode name=Movies --data-urlencode collectionType=movies \
+    --data-urlencode "paths=$here/media" --data-urlencode refreshLibrary=true -H "$who, Token=\"$token\""
+for _ in $(seq 60); do
+    curl -fs "$url/Items?recursive=true&includeItemTypes=Movie" -H "$who, Token=\"$token\"" | grep -q '"RunTimeTicks"' && exit 0
+    post -X POST "$url/Library/Refresh" -H "$who, Token=\"$token\"" || true
+    sleep 3
+done
+echo "the film never showed up" >&2
+tail -50 server.log >&2
+exit 1

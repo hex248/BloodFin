@@ -1,7 +1,7 @@
 .blood/
 .deps/
 build/
-smoke/
+/smoke/
 pkg/
 packaging/arch/src/
 packaging/arch/pkg/

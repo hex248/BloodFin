@@ -1,0 +1,24 @@
+#!/bin/bash
+# signs in, plays the film and takes pictures of each step. smoke/mac APP OUT
+set -uo pipefail
+app=${1:?} out=${2:?}
+mkdir -p "$out"
+keys() { osascript -e "tell application \"System Events\" to $1"; }
+shot() { screencapture -x "$out/$1.png"; }
+"$app" > "$out/app.log" 2>&1 &
+pid=$!
+sleep 8; shot 1-start
+keys 'keystroke "http://localhost:8096"'; sleep 1; keys 'key code 36'; sleep 4; shot 2-sign-in
+keys 'keystroke "alice"'; keys 'key code 48'; keys 'keystroke "alice-pass"'; sleep 1; keys 'key code 36'; sleep 8; shot 3-home
+keys 'key code 48'; sleep 1; keys 'key code 36'; sleep 8; shot 4-playing
+sleep 5; keys 'key code 48'; sleep 1; shot 5-controls
+keys 'keystroke "f"'; sleep 4; shot 6-fullscreen
+keys 'keystroke "f"'; sleep 3; keys 'key code 53'; sleep 3; shot 7-back
+kill -0 $pid && echo "still running" | tee -a "$out/app.log" || echo "crashed" | tee -a "$out/app.log"
+keys 'keystroke "q" using command down'; sleep 3
+kill -0 $pid 2>/dev/null && { echo "did not quit"; kill $pid; }
+"$app" >> "$out/app.log" 2>&1 & pid=$!
+sleep 8; shot 8-signed-in-again
+kill $pid
+cp ~/Library/Logs/DiagnosticReports/*bloodfin* "$out/" 2>/dev/null
+cat "$out/app.log"

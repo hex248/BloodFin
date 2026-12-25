@@ -1,0 +1,25 @@
+# signs in, plays the film and takes pictures of each step. win.ps1 APP OUT
+param([string]$App, [string]$Out)
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+New-Item -ItemType Directory -Force $Out | Out-Null
+function Shot($name) {
+    $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $image = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+    [System.Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size)
+    $image.Save("$Out/$name.png")
+}
+function Keys($keys, $wait) { [System.Windows.Forms.SendKeys]::SendWait($keys); Start-Sleep $wait }
+$p = Start-Process $App -PassThru -RedirectStandardError "$Out/app.log"
+Start-Sleep 8; Shot 1-start
+(New-Object -ComObject WScript.Shell).AppActivate($p.Id) | Out-Null
+Keys 'http://localhost:8096' 1; Keys '{ENTER}' 4; Shot 2-sign-in
+Keys 'alice{TAB}alice-pass' 1; Keys '{ENTER}' 8; Shot 3-home
+Keys '{TAB}' 1; Keys '{ENTER}' 8; Shot 4-playing
+Start-Sleep 5; Keys '{TAB}' 1; Shot 5-controls
+Keys 'f' 4; Shot 6-fullscreen
+Keys 'f' 3; Keys '{ESC}' 3; Shot 7-back
+if ($p.HasExited) { "exited early with $($p.ExitCode)" } else { "still running"; $p.CloseMainWindow() | Out-Null; if (!$p.WaitForExit(5000)) { "did not close"; $p.Kill() } else { "closed with $($p.ExitCode)" } }
+$p = Start-Process $App -PassThru
+Start-Sleep 8; Shot 8-signed-in-again
+$p.Kill()
+Get-Content "$Out/app.log"

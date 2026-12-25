@@ -43,7 +43,7 @@ MINGW* | MSYS*)
     (cd "$win/lib" && lld-link -lib -def:mpv.def -out:mpv.lib -machine:x64)
     # libmpv needs the vulkan loader, which a computer without a graphics driver doesn't have.
     vcpkg=${VCPKG_INSTALLATION_ROOT:-${VCPKG_ROOT:?set it to your vcpkg folder}}
-    "$vcpkg/vcpkg" install --triplet x64-windows 'curl[core,schannel]' vulkan-loader
+    "$vcpkg/vcpkg" install --triplet x64-windows 'curl[core,ssl]' vulkan-loader
     built=$vcpkg/installed/x64-windows
     cp -r "$built/include/curl" "$win/include/"
     cp "$built/lib/libcurl.lib" "$win/lib/"

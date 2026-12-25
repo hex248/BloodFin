@@ -19,8 +19,6 @@ concurrency:
 
 env:
   BLOOD_VERSION: 0.0.22
-  # any 64-bit computer, not only those made since 2013.
-  BLOOD_CPU: x86-64
 
 jobs:
   windows:
@@ -28,6 +26,9 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 40
     defaults: { run: { shell: bash } }
+    env:
+      # any 64-bit pc, not only those made since 2013.
+      BLOOD_CPU: x86-64
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
