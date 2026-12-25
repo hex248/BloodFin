@@ -1,0 +1,153 @@
+/// Pictures from the server: fetched when first drawn, decoded off the UI thread, and let go
+/// once enough newer ones have come along.
+namespace bloodfin
+
+/// The host has room for 256 textures; the rest stay free for replacements in flight.
+priv const KEEP: u64 = 200
+/// A picture drawn this recently is probably still on screen.
+priv const RECENT_DRAWS: u64 = 12
+
+@derive(Copy, Eq) priv enum PictureState { Fetching, Ready, Failed }
+
+priv struct Picture {
+    state: PictureState = .Fetching
+    image: ui.ImageId = ui.ImageId.none()
+    drawn: u64 = 0
+}
+
+/// A picture some view drew, or would have if it were here.
+pub struct Shown {
+    pub url: str
+    pub w: u32
+    pub h: u32
+}
+
+/// `w` and `h` are the size it will be drawn at, in pixels.
+pub struct DecodeJob {
+    pub url: str
+    pub bytes: Vec<u8>
+    pub w: u32
+    pub h: u32
+}
+
+pub struct Decoded {
+    pub url: str
+    pub w: u32 = 0
+    pub h: u32 = 0
+    pub pixels: Vec<u8> = []
+}
+
+pub linear struct Gallery {
+    priv pictures: Map<str, Picture>
+    /// Views only borrow the gallery, so what they draw is noted behind a lock.
+    priv shown: Mutex<Vec<Shown>>
+    priv draws: u64
+    priv scale: f32
+}
+
+pub fn Gallery.new() -> Gallery {
+    Gallery { pictures: Map.new(), shown: Mutex.new<Vec<Shown>>([]), draws: 0, scale: 1.0 }
+}
+
+pub fn Gallery.close(move g: Gallery) {
+    let Gallery { pictures: _, shown, draws: _, scale: _ } = move g
+    let _ = Mutex.into_inner(move shown)
+}
+
+pub fn Gallery.set_scale(mut g: Gallery, scale: f32) { g.scale = scale }
+
+/// The size in pixels to ask the server for, given one in points.
+pub fn Gallery.pixels(g: Gallery, pt: f32) -> u32 { (pt * g.scale + 0.5).to_u32() }
+
+/// Draws the picture at `url`, or a quiet placeholder until it has arrived.
+pub fn Gallery.draw(g: Gallery, mut v: ui.View<Msg>, key: str, url: str, w: f32, h: f32, radius: f32) {
+    let size = ui.Size { w, h }
+    g.shown.with { mut list => list.push(Shown { url: url.clone(), w: g.pixels(w), h: g.pixels(h) }) }
+    if g.pictures.get_view(url) is .Some(picture) && picture.state is .Ready {
+        let style = v.style(ui.Style { radius, clip_children: true, fade_enter: true })
+        v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style }) { mut v => v.image("picture", size, picture.image) }
+        return
+    }
+    let style = v.style(ui.Style { radius, bg: .Some(rgb(RAISED)) })
+    v.rect("$key-empty", ui.Box { w: .Fixed(w), h: .Fixed(h), style })
+}
+
+/// Takes the pictures drawn since the last call and answers which of them to fetch.
+pub fn Gallery.take_missing(mut g: Gallery) -> Vec<Shown> {
+    let shown = g.shown.with { mut list => std.mem.replace(mut list, []) }
+    if shown.is_empty() { return [] }
+    g.draws += 1
+    let missing: Vec<Shown> = []
+    for x in move shown {
+        if g.pictures.lookup(x.url) is .Some(old) {
+            let next = old
+            next.drawn = g.draws
+            g.pictures.insert(x.url.clone(), next)
+        } else {
+            g.pictures.insert(x.url.clone(), Picture { drawn: g.draws })
+            missing.push(move x)
+        }
+    }
+    missing
+}
+
+pub fn Gallery.fail(mut g: Gallery, url: str) {
+    g.pictures.insert(url.clone(), Picture { state: .Failed, drawn: g.draws })
+}
+
+/// Uploads a decoded picture, making room for it first.
+pub fn Gallery.put(mut g: Gallery, mut window: ui.Window, picture: Decoded) needs { ui.WindowHost } {
+    if picture.pixels.is_empty() {
+        g.fail(picture.url)
+        return
+    }
+    g.make_room(mut window)
+    let image = window.upload_image(picture.pixels, picture.w.to_u64(), picture.h.to_u64())
+    if image.is_none() { g.fail(picture.url) } else {
+        g.pictures.insert(picture.url.clone(), Picture { state: .Ready, image, drawn: g.draws })
+    }
+}
+
+priv fn Gallery.make_room(mut g: Gallery, mut window: ui.Window) needs { ui.WindowHost } {
+    let ready: u64 = 0
+    let oldest = ""
+    let drawn = std.u64.MAX
+    for url in g.pictures.keys_view() {
+        let .Some(x) = g.pictures.lookup(url) else { continue }
+        if !(x.state is .Ready) { continue }
+        ready += 1
+        if x.drawn < drawn {
+            drawn = x.drawn
+            oldest = url.clone()
+        }
+    }
+    if ready < KEEP || drawn + RECENT_DRAWS > g.draws { return }
+    if g.pictures.remove(oldest) is .Some(old) { window.release_image(old.image) }
+}
+
+/// Decodes a picture and trims it to the shape it will be drawn in. No pixels means it failed.
+pub fn decode_picture(job: DecodeJob) -> Decoded {
+    try {
+        let whole = image.decode(job.bytes, image.Caps.default())?
+        let cut = crop_to_shape(whole, job.w, job.h)
+        // the server never enlarges, but it may ignore the size, as it does for user pictures.
+        let fitted = if cut.w > job.w * 3 / 2 { image.resize(cut, job.w, job.h)? } else { move cut }
+        Decoded { url: job.url.clone(), w: fitted.w, h: fitted.h, pixels: fitted.pixels.clone() }
+    } catch { _ => Decoded { url: job.url.clone() } }
+}
+
+/// The largest centred part of `source` with the proportions of `w` by `h`.
+pub fn crop_to_shape(source: image.Image, w: u32, h: u32) -> image.Image {
+    let (sw, sh) = (source.w.to_u64(), source.h.to_u64())
+    let (tw, th) = (std.num.max(w, 1).to_u64(), std.num.max(h, 1).to_u64())
+    let cw = std.num.max(std.num.min(sw, sh * tw / th), 1)
+    let ch = std.num.max(std.num.min(sh, sw * th / tw), 1)
+    if cw == sw && ch == sh { return image.Image { w: source.w, h: source.h, pixels: source.pixels.clone() } }
+    let (left, top) = ((sw - cw) / 2, (sh - ch) / 2)
+    let pixels: Vec<u8> = Vec.with_capacity(cw * ch * 4)
+    for y in 0..ch {
+        let from = ((top + y) * sw + left) * 4
+        pixels.push_bytes(source.pixels.view_of()[from..from + cw * 4])
+    }
+    image.Image { w: cw.to_u32(), h: ch.to_u32(), pixels: move pixels }
+}

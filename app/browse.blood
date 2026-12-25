@@ -1,0 +1,339 @@
+/// Pages of the main window: what they ask the server for, and what they do with the answers.
+namespace bloodfin
+
+priv const CARD_FIELDS: str = "enableImageTypes=Primary,Backdrop,Thumb&imageTypeLimit=1"
+priv const HOME_FIXED_ROWS: u64 = 2
+
+/// Libraries BloodFin can show; music, books and live TV aren't among them.
+pub fn is_video_library(view: bloodfin.api.Item) -> bool {
+    match view.collection_type.clone() ?? "" {
+        "" | "movies" | "tvshows" | "boxsets" | "playlists" | "homevideos" | "musicvideos" | "folders" => true
+        _ => false
+    }
+}
+
+priv fn State.open_page(mut s: State, move page: Page) {
+    s.menu = .None
+    s.serial += 1
+    page.serial = s.serial
+    page.view = s.serial
+    s.pages.push(move page)
+    s.load_page(s.pages.len() - 1)
+}
+
+pub fn State.go_home(mut s: State) {
+    s.pages = []
+    s.open_page(Page { serial: 0, kind: .Home, title: "Home" })
+}
+
+pub fn State.go_back(mut s: State) {
+    s.menu = .None
+    if s.pages.len() <= 1 { return }
+    let _ = s.pages.pop() ?? Page { serial: 0, kind: .Home, title: "" }
+    // what was watched or marked meanwhile shows up on the page underneath.
+    s.load_page(s.pages.len() - 1)
+}
+
+/// Opens a top-level destination, so going back from it leads home.
+priv fn State.open_top(mut s: State, move page: Page) {
+    while s.pages.len() > 1 { let _ = s.pages.pop() ?? Page { serial: 0, kind: .Home, title: "" } }
+    s.open_page(move page)
+}
+
+pub fn State.open_library(mut s: State, id: str, name: str, kind: str) {
+    s.open_top(Page { serial: 0, kind: .Library, title: name.clone(), id: id.clone(), of: kind.clone() })
+}
+
+pub fn State.open_simple(mut s: State, kind: PageKind, title: str) {
+    if !s.pages.is_empty() && s.pages[s.pages.len() - 1].kind == kind { return }
+    s.open_top(Page { serial: 0, kind, title: title.clone(), loading: !(kind is .Search | .Settings) })
+}
+
+pub fn State.open_item(mut s: State, id: str, name: str, kind: str) {
+    if kind == "CollectionFolder" || kind == "UserView" || kind == "Folder" {
+        s.open_library(id, name, "")
+        return
+    }
+    s.open_page(Page { serial: 0, kind: .Detail, title: name.clone(), id: id.clone() })
+}
+
+pub fn State.reload(mut s: State) {
+    if !s.pages.is_empty() { s.load_page(s.pages.len() - 1) }
+}
+
+pub fn State.load_page(mut s: State, at: u64) {
+    let page = s.pages[at].serial
+    let id = s.pages[at].id.clone()
+    let user = s.session.user.clone()
+    s.pages[at].error = ""
+    match s.pages[at].kind {
+        .Home => s.load_home(at)
+        .Library => s.get(.PageItems { page }, library_path(s.pages[at], user))
+        .Search => {
+            let query = s.pages[at].query.trim()
+            if query.is_empty() {
+                s.pages[at].items = []
+                s.pages[at].loading = false
+                return
+            }
+            s.pages[at].loading = true
+            s.get(.PageItems { page }, "/Items?userId=$user&recursive=true&limit=$PAGE_SIZE&searchTerm=${bloodfin.api.escape(query)}&includeItemTypes=Movie,Series,Episode,BoxSet,Playlist,Video&$CARD_FIELDS")
+        }
+        .Favorites => s.get(.PageItems { page }, "/Items?userId=$user&recursive=true&limit=$PAGE_SIZE&filters=IsFavorite&sortBy=SortName&includeItemTypes=Movie,Series,Episode,BoxSet,Playlist,Video&$CARD_FIELDS")
+        .Detail => s.get(.Detail { page }, "/Items/$id?userId=$user")
+        .Settings => { s.pages[at].loading = false }
+    }
+}
+
+priv fn library_path(page: Page, user: str) -> str {
+    let (types, recursive) = match page.of {
+        "movies" => ("Movie", true)
+        "tvshows" => ("Series", true)
+        "boxsets" => ("BoxSet", true)
+        "playlists" => ("Playlist", true)
+        _ => ("", false)
+    }
+    let sort = match page.sort {
+        .Name => "sortBy=SortName&sortOrder=Ascending"
+        .Added => "sortBy=DateCreated,SortName&sortOrder=Descending"
+        .Released => "sortBy=PremiereDate,SortName&sortOrder=Descending"
+        .Rating => "sortBy=CommunityRating,SortName&sortOrder=Descending"
+    }
+    let path = "/Items?userId=$user&parentId=${page.id}&startIndex=${page.start}&limit=$PAGE_SIZE&$sort&$CARD_FIELDS"
+    if recursive { path.push("&recursive=true&includeItemTypes=$types") }
+    match page.filter {
+        .All => {}
+        .Unplayed => path.push("&filters=IsUnplayed")
+        .Favorites => path.push("&filters=IsFavorite")
+    }
+    path
+}
+
+priv fn State.load_home(mut s: State, at: u64) {
+    let page = s.pages[at].serial
+    let user = s.session.user.clone()
+    if s.pages[at].rows.is_empty() {
+        s.pages[at].rows = [Row { title: "Continue watching", wide: true }, Row { title: "Next up", wide: true }]
+    }
+    s.get(.Row { page, row: 0 }, "/UserItems/Resume?userId=$user&limit=20&mediaTypes=Video&fields=Overview&$CARD_FIELDS")
+    s.get(.Row { page, row: 1 }, "/Shows/NextUp?userId=$user&limit=24&enableResumable=false&fields=Overview&$CARD_FIELDS")
+    s.load_latest(at)
+}
+
+/// One row of new arrivals for each film and show library.
+priv fn State.load_latest(mut s: State, at: u64) {
+    let page = s.pages[at].serial
+    let user = s.session.user.clone()
+    let row = HOME_FIXED_ROWS
+    for view in s.views.clone() {
+        if !((view.collection_type.clone() ?? "") is "movies" | "tvshows" | "homevideos" | "") { continue }
+        if row == s.pages[at].rows.len() { s.pages[at].rows.push(Row { title: "New in ${view.title()}" }) }
+        s.get(.Row { page, row }, "/Items/Latest?userId=$user&parentId=${view.id}&limit=20&fields=Overview&$CARD_FIELDS")
+        row += 1
+    }
+}
+
+pub fn State.shift_row(mut s: State, row: u64, by: i64) {
+    let at = s.pages.len() - 1
+    if row >= s.pages[at].rows.len() { return }
+    let last = s.pages[at].rows[row].items.len().to_i64() - 1
+    let next = std.num.clamp(s.pages[at].rows[row].first.to_i64() + by, 0, std.num.max(last, 0))
+    s.pages[at].rows[row].first = next.to_u64()
+}
+
+pub fn State.turn(mut s: State, by: i64) {
+    let at = s.pages.len() - 1
+    let next = s.pages[at].start.to_i64() + by * PAGE_SIZE.to_i64()
+    if next < 0 || next >= s.pages[at].total.to_i64() { return }
+    s.replace_listing(at, next.to_u64())
+}
+
+/// Reloads a listing from `start`, under a new serial so it opens scrolled to the top.
+priv fn State.replace_listing(mut s: State, at: u64, start: u64) {
+    s.serial += 1
+    s.pages[at].serial = s.serial
+    s.pages[at].view = s.serial
+    s.pages[at].start = start
+    s.pages[at].items = []
+    s.pages[at].loading = true
+    s.load_page(at)
+}
+
+pub fn State.sort_by(mut s: State, sort: Sort) {
+    let at = s.pages.len() - 1
+    if s.pages[at].sort == sort { return }
+    s.pages[at].sort = sort
+    s.replace_listing(at, 0)
+}
+
+pub fn State.show_only(mut s: State, filter: Filter) {
+    let at = s.pages.len() - 1
+    if s.pages[at].filter == filter { return }
+    s.pages[at].filter = filter
+    s.replace_listing(at, 0)
+}
+
+pub fn State.search(mut s: State, text: str) {
+    let at = s.pages.len() - 1
+    if !(s.pages[at].kind is .Search) { return }
+    s.pages[at].query = text.clone()
+    // a new serial leaves the answers to earlier keystrokes without a page.
+    s.serial += 1
+    s.pages[at].serial = s.serial
+    s.load_page(at)
+}
+
+pub fn State.pick_season(mut s: State, id: str) {
+    let at = s.pages.len() - 1
+    if s.pages[at].season == id { return }
+    s.pages[at].season = id.clone()
+    s.pages[at].items = []
+    s.load_episodes(at)
+}
+
+priv fn State.load_episodes(mut s: State, at: u64) {
+    let page = s.pages[at].serial
+    let season: u64 = 0
+    while season + 1 < s.pages[at].seasons.len() && s.pages[at].seasons[season].id != s.pages[at].season { season += 1 }
+    s.get(.Episodes { page, season }, "/Shows/${s.pages[at].id}/Episodes?userId=${s.session.user}&seasonId=${s.pages[at].season}&fields=Overview&$CARD_FIELDS")
+}
+
+// marking
+
+pub fn State.set_favorite(mut s: State, id: str, on: bool) {
+    s.send(.Ignore, if on { "POST" } else { "DELETE" }, "/UserFavoriteItems/$id?userId=${s.session.user}", "")
+    s.edit_user_data(id) { mut d => d.is_favorite = on }
+}
+
+pub fn State.set_played(mut s: State, id: str, on: bool) {
+    s.send(.Ignore, if on { "POST" } else { "DELETE" }, "/UserPlayedItems/$id?userId=${s.session.user}", "")
+    s.edit_user_data(id) { mut d =>
+        d.played = on
+        d.playback_position_ticks = 0
+    }
+}
+
+/// Shows a change right away on the open page; the server has the last word on the next load.
+priv fn State.edit_user_data(mut s: State, id: str, edit: (mut bloodfin.api.UserData) -> ()) {
+    let at = s.pages.len() - 1
+    if s.pages[at].item is .Some(item) && item.id == id {
+        let next = item.clone()
+        let data = next.user_data ?? bloodfin.api.UserData {}
+        edit(mut data)
+        next.user_data = .Some(move data)
+        s.pages[at].item = .Some(move next)
+    }
+    for i in 0..s.pages[at].items.len() {
+        if s.pages[at].items[i].id == id {
+            let data = s.pages[at].items[i].user_data.clone() ?? bloodfin.api.UserData {}
+            edit(mut data)
+            s.pages[at].items[i].user_data = .Some(move data)
+        }
+    }
+}
+
+// answers
+
+/// Answers for the main window. False when `tag` is for someone else.
+pub fn State.on_page_answer(mut s: State, tag: Tag, status: i64, body: [u8]) -> bool {
+    let serial = match tag {
+        .Views => {
+            s.on_views(status, body)
+            return true
+        }
+        .Row { page, .. } | .PageItems { page } | .Detail { page } | .Seasons { page } | .Episodes { page, .. } | .Similar { page } => page
+        _ => return false
+    }
+    let .Some(at) = s.page(serial) else { return true }
+    if status != 200 {
+        if !(tag is .Similar { .. }) { s.pages[at].error = failure_text(status) }
+        s.pages[at].loading = false
+        return true
+    }
+    match tag {
+        .Row { row, .. } => {
+            s.pages[at].loading = false
+            if row >= s.pages[at].rows.len() { return true }
+            // new arrivals come as a bare list, everything else in an envelope.
+            let items = if row < HOME_FIXED_ROWS { read_items(body).items } else {
+                bloodfin.api.parse<Vec<bloodfin.api.Item>>(body) ?? []
+            }
+            s.pages[at].rows[row].items = move items
+        }
+        .PageItems { .. } | .Episodes { .. } => {
+            // the viewer may have moved on to another season meanwhile.
+            if tag is .Episodes { season, .. } && (season >= s.pages[at].seasons.len() || s.pages[at].seasons[season].id != s.pages[at].season) { return true }
+            let answer = read_items(body)
+            s.pages[at].total = std.num.max(answer.total_record_count, 0).to_u64()
+            s.pages[at].items = if s.pages[at].kind is .Search { episodes_last(answer.items) } else { move answer.items }
+            s.pages[at].loading = false
+        }
+        .Detail { .. } => s.on_detail(at, body)
+        .Seasons { .. } => {
+            let answer = read_items(body)
+            s.pages[at].seasons = move answer.items
+            let known = false
+            for season in s.pages[at].seasons { if season.id == s.pages[at].season { known = true } }
+            if !known {
+                s.pages[at].season = first_unfinished(s.pages[at].seasons)
+                s.pages[at].items = []
+            }
+            if !s.pages[at].season.is_empty() { s.load_episodes(at) }
+        }
+        .Similar { .. } => { s.pages[at].rows = [Row { title: "More like this", items: read_items(body).items }] }
+        _ => {}
+    }
+    true
+}
+
+/// Search results with whole films and shows ahead of single episodes.
+priv fn episodes_last(items: Vec<bloodfin.api.Item>) -> Vec<bloodfin.api.Item> {
+    let sorted = items.filter { item => !item.is("Episode") }
+    for item in items { if item.is("Episode") { sorted.push(item.clone()) } }
+    sorted
+}
+
+pub fn read_items(body: [u8]) -> bloodfin.api.Items {
+    bloodfin.api.parse<bloodfin.api.Items>(body) ?? bloodfin.api.Items {}
+}
+
+/// The season to open a show at: the first with something left to watch, specials last.
+priv fn first_unfinished(seasons: Vec<bloodfin.api.Item>) -> str {
+    for season in seasons {
+        if !season.played() && (season.index_number ?? 1) > 0 { return season.id.clone() }
+    }
+    if seasons.is_empty() { "" } else { seasons[0].id.clone() }
+}
+
+priv fn State.on_views(mut s: State, status: i64, body: [u8]) {
+    if status != 200 {
+        s.notify(failure_text(status))
+        return
+    }
+    s.views = read_items(body).items.filter { view => is_video_library(view) }
+    for at in 0..s.pages.len() {
+        if s.pages[at].kind is .Home { s.load_latest(at) }
+    }
+}
+
+priv fn State.on_detail(mut s: State, at: u64, body: [u8]) {
+    let page = s.pages[at].serial
+    s.pages[at].loading = false
+    let .Some(item) = bloodfin.api.parse<bloodfin.api.Item>(body) else {
+        s.pages[at].error = "The server sent something BloodFin couldn't read."
+        return
+    }
+    let id = item.id.clone()
+    let user = s.session.user.clone()
+    match item.kind.clone() ?? "" {
+        "Series" => s.get(.Seasons { page }, "/Shows/$id/Seasons?userId=$user&$CARD_FIELDS")
+        "BoxSet" => s.get(.PageItems { page }, "/Items?userId=$user&parentId=$id&sortBy=PremiereDate,SortName&$CARD_FIELDS")
+        "Playlist" => s.get(.PageItems { page }, "/Playlists/$id/Items?userId=$user&$CARD_FIELDS")
+        _ => {}
+    }
+    if s.pages[at].rows.is_empty() && !(item.is("BoxSet") || item.is("Playlist") || item.is("Episode")) {
+        s.get(.Similar { page }, "/Items/$id/Similar?userId=$user&limit=20&$CARD_FIELDS")
+    }
+    s.pages[at].title = item.title()
+    s.pages[at].item = .Some(move item)
+}

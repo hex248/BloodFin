@@ -1,0 +1,43 @@
+/// Trimming pictures and deciding which to fetch.
+namespace bloodfin
+
+/// A picture whose pixels hold their own column and row.
+priv fn grid(w: u32, h: u32) -> image.Image {
+    let pixels: Vec<u8> = []
+    for y in 0..h { for x in 0..w { pixels.push_bytes([x.to_u8(), y.to_u8(), 0, 255]) } }
+    image.Image { w, h, pixels: move pixels }
+}
+
+/// "WxH from X,Y to X,Y": the size left after a crop and the corners it kept.
+priv fn kept(x: image.Image) -> str {
+    assert x.pixels.len() == x.w.to_u64() * x.h.to_u64() * 4
+    let last = x.pixels.len() - 4
+    "${x.w}x${x.h} from ${x.pixels[0]},${x.pixels[1]} to ${x.pixels[last]},${x.pixels[last + 1]}"
+}
+
+test "crop_to_shape trims the sides of a wide source and the ends of a tall one" {
+    assert kept(crop_to_shape(grid(8, 4), 100, 100)) == "4x4 from 2,0 to 5,3"
+    assert kept(crop_to_shape(grid(4, 8), 100, 100)) == "4x4 from 0,2 to 3,5"
+    assert kept(crop_to_shape(grid(6, 6), 200, 300)) == "4x6 from 1,0 to 4,5"
+}
+
+test "crop_to_shape keeps a source that already fits, and never cuts to nothing" {
+    assert kept(crop_to_shape(grid(6, 4), 300, 200)) == "6x4 from 0,0 to 5,3"
+    assert kept(crop_to_shape(grid(3, 3), 1, 1000)) == "1x3 from 1,0 to 1,2"
+    assert kept(crop_to_shape(grid(3, 3), 0, 0)) == "3x3 from 0,0 to 2,2"
+}
+
+test "decode_picture answers without pixels for something that isn't a picture" {
+    let got = decode_picture(DecodeJob { url: "u", bytes: std.bytes.of_str("<html>"), w: 10, h: 10 })
+    assert got.url == "u" && got.pixels.is_empty()
+}
+
+test "Gallery.take_missing asks for each picture once, even after it failed" {
+    let g = Gallery.new()
+    defer Gallery.close(move g)
+    for url in ["a", "b", "a"] { g.shown.with { mut list => list.push(Shown { url: url.clone(), w: 1, h: 1 }) } }
+    assert g.take_missing().len() == 2
+    g.fail("a")
+    g.shown.with { mut list => list.push(Shown { url: "a", w: 1, h: 1 }) }
+    assert g.take_missing().is_empty()
+}

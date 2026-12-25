@@ -1,0 +1,178 @@
+/// Pages: what they ask for, and which answers they take.
+namespace bloodfin
+
+priv fn top(s: State) -> u64 { s.pages.len() - 1 }
+priv fn shown(items: Vec<bloodfin.api.Item>) -> str {
+    let out = ""
+    for x in items { out.push("${x.id} ") }
+    out
+}
+
+/// A film library with `total` films, its first page loaded.
+priv fn in_library(total: u64) -> State {
+    let s = signed_in()
+    tell(mut s, .OpenLibrary { id: "lib", name: "Films", kind: "movies" })
+    answer(mut s, .PageItems { page: s.serial }, 200, "{\"Items\":[{\"Id\":\"a\"}],\"TotalRecordCount\":$total}")
+    s.out = []
+    s
+}
+
+priv fn in_show(seasons: str) -> State {
+    let s = signed_in()
+    tell(mut s, .OpenItem { id: "show", name: "Show", kind: "Series" })
+    answer(mut s, .Detail { page: s.serial }, 200, r#"{"Id":"show","Name":"The Show","Type":"Series"}"#)
+    answer(mut s, .Seasons { page: s.serial }, 200, seasons)
+    s
+}
+
+priv const SEASONS: str = r#"{"Items":[{"Id":"specials","IndexNumber":0},{"Id":"one","IndexNumber":1,"UserData":{"Played":true}},{"Id":"two","IndexNumber":2,"UserData":{"Played":false}},{"Id":"three","IndexNumber":3}]}"#
+
+test "home shows a row per film and show library, filled by tag" {
+    let s = signed_in()
+    let page = s.pages[0].serial
+    answer(mut s, .Views, 200, r#"{"Items":[{"Id":"v1","Name":"Films","CollectionType":"movies"},{"Id":"v2","CollectionType":"music"},{"Id":"v3","CollectionType":"livetv"},{"Id":"v4","CollectionType":"books"},{"Id":"v5","Name":"Shows","CollectionType":"tvshows"},{"Id":"v6","CollectionType":"playlists"},{"Id":"v7","Name":"Mixed","CollectionType":null}]}"#)
+    assert shown(s.views) == "v1 v5 v6 v7 "
+    assert s.pages[0].rows.len() == 5 && s.pages[0].rows[2].title == "New in Films" && s.pages[0].rows[3].title == "New in Shows"
+    assert request(s, .Row { page, row: 3 }).contains("parentId=v5&")
+    answer(mut s, .Row { page, row: 3 }, 200, r#"[{"Id":"new"}]"#)
+    answer(mut s, .Row { page, row: 0 }, 200, r#"{"Items":[{"Id":"half"}]}"#)
+    answer(mut s, .Row { page, row: 99 }, 200, "[]")
+    assert shown(s.pages[0].rows[3].items) == "new " && shown(s.pages[0].rows[0].items) == "half " && s.pages[0].rows[1].items.is_empty()
+    assert !s.pages[0].loading
+}
+
+test "an answer for a page no longer open is ignored" {
+    let s = signed_in()
+    tell(mut s, .OpenItem { id: "m1", name: "Film", kind: "Movie" })
+    let closed = s.serial
+    tell(mut s, .GoBack)
+    assert s.pages.len() == 1
+    answer(mut s, .Detail { page: closed }, 200, r#"{"Id":"m1","Name":"Film"}"#)
+    answer(mut s, .PageItems { page: closed }, 500, "")
+    assert s.pages.len() == 1 && s.pages[0].item.is_none() && s.pages[0].error.is_empty() && s.pages[0].title == "Home"
+}
+
+test "going back never leaves home, and libraries don't pile up" {
+    let s = signed_in()
+    tell(mut s, .GoBack)
+    assert s.pages.len() == 1 && s.out.is_empty()
+    tell(mut s, .OpenLibrary { id: "a", name: "A", kind: "movies" })
+    tell(mut s, .OpenItem { id: "m", name: "M", kind: "Movie" })
+    tell(mut s, .OpenItem { id: "b", name: "B", kind: "CollectionFolder" })
+    assert s.pages.len() == 2 && s.pages[1].kind is .Library && s.pages[1].id == "b"
+}
+
+test "a failed request shows an error until the page is loaded again" {
+    let s = signed_in()
+    tell(mut s, .OpenItem { id: "m", name: "M", kind: "Movie" })
+    let page = s.serial
+    answer(mut s, .Detail { page }, 500, "")
+    assert !s.pages[1].loading && s.pages[1].error.contains("500")
+    tell(mut s, .Refresh)
+    assert s.pages[1].error.is_empty()
+    answer(mut s, .Detail { page }, 200, r#"{"Id":"m","Type":"Movie"}"#)
+    answer(mut s, .Similar { page }, 500, "")
+    assert s.pages[1].error.is_empty() && s.pages[1].item is .Some(_)
+    answer(mut s, .Detail { page }, 200, "oops")
+    assert !s.pages[1].error.is_empty()
+}
+
+test "turning pages stops at both ends" {
+    let s = in_library(121)
+    tell(mut s, .Turn { by: -1 })
+    assert s.pages[1].start == 0 && s.out.is_empty()
+    tell(mut s, .Turn { by: 1 })
+    assert s.pages[1].start == 60 && s.pages[1].loading && s.pages[1].items.is_empty()
+    tell(mut s, .Turn { by: 1 })
+    assert request(s, .PageItems { page: s.serial }).contains("startIndex=120&")
+    tell(mut s, .Turn { by: 1 })
+    assert s.pages[1].start == 120
+    let exact = in_library(60)
+    tell(mut exact, .Turn { by: 1 })
+    assert exact.pages[1].start == 0
+}
+
+test "sorting or filtering starts over and outdates earlier answers" {
+    let s = in_library(500)
+    tell(mut s, .Turn { by: 1 })
+    let old = s.serial
+    tell(mut s, .SortBy { sort: .Added })
+    assert s.pages[1].start == 0 && request(s, .PageItems { page: s.serial }).contains("sortBy=DateCreated")
+    answer(mut s, .PageItems { page: old }, 200, r#"{"Items":[{"Id":"stale"}],"TotalRecordCount":1}"#)
+    assert s.pages[1].items.is_empty() && s.pages[1].loading
+    tell(mut s, .Turn { by: 1 })
+    tell(mut s, .ShowOnly { filter: .Unplayed })
+    let sent = request(s, .PageItems { page: s.serial })
+    assert sent.contains("startIndex=0&") && sent.contains("filters=IsUnplayed") && sent.contains("sortBy=DateCreated")
+    s.out = []
+    tell(mut s, .ShowOnly { filter: .Unplayed })
+    tell(mut s, .SortBy { sort: .Added })
+    assert s.out.is_empty()
+}
+
+test "searching only takes the answer to the latest text" {
+    let s = signed_in()
+    tell(mut s, .OpenSearch)
+    assert !s.pages[1].loading && s.out.is_empty()
+    tell(mut s, .Search { text: "ab" })
+    let first = s.serial
+    tell(mut s, .Search { text: "a&b c" })
+    assert request(s, .PageItems { page: s.serial }).contains("searchTerm=a%26b%20c&")
+    answer(mut s, .PageItems { page: first }, 200, r#"{"Items":[{"Id":"old"}]}"#)
+    assert s.pages[1].items.is_empty()
+    answer(mut s, .PageItems { page: s.serial }, 200, r#"{"Items":[{"Id":"hit"}]}"#)
+    assert shown(s.pages[1].items) == "hit "
+    tell(mut s, .Search { text: "  " })
+    assert s.pages[1].items.is_empty() && !s.pages[1].loading
+}
+
+test "a show opens at its first unfinished season, specials last" {
+    let s = in_show(SEASONS)
+    assert s.pages[1].season == "two" && s.pages[1].title == "The Show"
+    assert request(s, .Episodes { page: s.serial, season: 2 }).starts_with("https://den/Shows/show/Episodes?userId=u1&seasonId=two&")
+    let done = in_show(r#"{"Items":[{"Id":"one","IndexNumber":1,"UserData":{"Played":true}},{"Id":"two","IndexNumber":2,"UserData":{"Played":true}}]}"#)
+    assert done.pages[1].season == "one"
+    let empty = in_show(r#"{"Items":[]}"#)
+    assert empty.pages[1].season.is_empty() && request(empty, .Episodes { page: empty.serial, season: 0 }).is_empty()
+}
+
+test "a picked season is kept when the page reloads" {
+    let s = in_show(SEASONS)
+    answer(mut s, .Episodes { page: s.serial, season: 2 }, 200, r#"{"Items":[{"Id":"e1"}]}"#)
+    assert shown(s.pages[1].items) == "e1 "
+    tell(mut s, .PickSeason { id: "three" })
+    assert s.pages[1].items.is_empty() && request(s, .Episodes { page: s.serial, season: 3 }).contains("seasonId=three&")
+    answer(mut s, .Episodes { page: s.serial, season: 2 }, 200, r#"{"Items":[{"Id":"late"}]}"#)
+    assert s.pages[1].items.is_empty()
+    s.out = []
+    tell(mut s, .PickSeason { id: "three" })
+    assert s.out.is_empty()
+    answer(mut s, .Seasons { page: s.serial }, 200, SEASONS)
+    assert s.pages[1].season == "three"
+}
+
+test "favorites and played marks show right away" {
+    let s = in_show(SEASONS)
+    answer(mut s, .Episodes { page: s.serial, season: 2 }, 200, r#"{"Items":[{"Id":"e1","UserData":{"PlaybackPositionTicks":500000}},{"Id":"e2"}]}"#)
+    tell(mut s, .TogglePlayed { id: "e1", on: true })
+    tell(mut s, .ToggleFavorite { id: "e2", on: true })
+    assert s.pages[1].items[0].played() && s.pages[1].items[0].position_ms() == 0 && !s.pages[1].items[0].favorite()
+    assert s.pages[1].items[1].favorite() && !s.pages[1].items[1].played()
+    assert asked(s, "POST https://den/UserPlayedItems/e1?") == 1 && asked(s, "POST https://den/UserFavoriteItems/e2?") == 1
+    tell(mut s, .ToggleFavorite { id: "show", on: true })
+    assert s.pages[1].item is .Some(marked) && marked.favorite()
+    tell(mut s, .ToggleFavorite { id: "show", on: false })
+    assert s.pages[1].item is .Some(cleared) && !cleared.favorite() && asked(s, "DELETE https://den/UserFavoriteItems/show?") == 1
+}
+
+test "shifting a row stays on its items" {
+    let s = signed_in()
+    answer(mut s, .Row { page: s.pages[0].serial, row: 0 }, 200, r#"{"Items":[{"Id":"a"},{"Id":"b"},{"Id":"c"}]}"#)
+    for (by, first) in [(-3i64, 0u64), (2, 2), (5, 2), (-1, 1)] {
+        tell(mut s, .ShiftRow { row: 0, by })
+        assert s.pages[0].rows[0].first == first
+    }
+    tell(mut s, .ShiftRow { row: 1, by: 1 })
+    tell(mut s, .ShiftRow { row: 9, by: 1 })
+    assert s.pages[0].rows[1].first == 0
+}
