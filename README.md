@@ -6,7 +6,14 @@ It needs an x86_64 machine running Wayland, and has only been tested on Hyprland
 
 ## Install on Arch
 
-This packages the released binary, with a launcher entry. While the repo is private, `gh` has to download the archive:
+The package has a launcher entry and installs the libraries it needs. While the repo is private, `gh` has to be signed in to download it:
+
+```sh
+gh release download v0.1.0 -R hex248/BloodFin -p '*.pkg.tar.zst'
+sudo pacman -U bloodfin-bin-0.1.0-1-x86_64.pkg.tar.zst
+```
+
+To build the package yourself from the released binary:
 
 ```sh
 cd packaging/arch
