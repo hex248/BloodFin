@@ -140,6 +140,13 @@ The Build workflow makes the packages for every system on GitHub, and plays a fi
 | `[`, `]`                      |                    | Slower, faster                 |
 | `z`, `x`                      |                    | Subtitles earlier, later       |
 
+## Seek bar thumbnails
+
+The pictures come from your Jellyfin server, which doesn't make them by default. As an admin:
+
+1. In Dashboard > Libraries, choose **Manage library** for each library, tick **Enable trickplay image extraction** and save
+2. In Dashboard > Scheduled Tasks, run **Generate Trickplay Images**. This can take a long time for a big library
+
 ## Development
 
 ```sh

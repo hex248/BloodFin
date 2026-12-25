@@ -303,7 +303,8 @@ priv fn show_thumbnail(mut s: State, mut desk: Desk, mut r: ui.app.Runner<ui.app
 }
 
 priv fn put_sheet(mut s: State, mut desk: Desk, move sheet: Decoded) {
-    if sheet.pixels.is_empty() { s.play.no_thumbnails = true }
+    // it may have been for an item that no longer plays.
+    if sheet.pixels.is_empty() && sheet.url.contains("/Videos/${s.play.item.id}/") { s.play.no_thumbnails = true }
     desk.sheets.put(move sheet)
 }
 

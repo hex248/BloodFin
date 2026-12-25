@@ -555,3 +555,7 @@ test "pointing at the seek bar is forgotten once the controls hide, and waits be
     tell(mut s, .Stir)
     assert s.pointed() is .None && s.controls_shown()
 }
+
+test "pointing counts from the left edge of the seek bar" {
+    assert along(0.0, 200.0) == 0.0 && along(50.0, 200.0) == 0.25 && along(230.0, 200.0) == 1.0 && along(5.0, 0.0) == 0.0
+}

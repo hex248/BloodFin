@@ -135,12 +135,15 @@ priv fn draw_seek_bar(s: State, at: f32, cached: f32, w: f32, mut v: ui.View<Msg
     let dragging = s.play.scrub is .Some(_)
     v.on_input { move e =>
         match e.kind {
-            .Move => if dragging { .Pass } else { .Send(.Hover { at: if e.rect.w > 0.0 { ui.clamp01((e.x - e.rect.x) / e.rect.w) } else { 0.0 } }) }
+            .Move => if dragging { .Pass } else { .Send(.Hover { at: along(e.x, e.rect.w) }) }
             .Leave => .Send(.LeaveSeekBar)
             _ => .Pass
         }
     }
 }
+
+/// How far `x` is along something `w` wide, from 0 to 1. Input events count `x` from its left edge.
+pub fn along(x: f32, w: f32) -> f32 { if w > 0.0 { ui.clamp01(x / w) } else { 0.0 } }
 
 /// Where chapters start along a seek bar `w` wide, leaving out those too close to tell apart.
 pub fn chapter_marks(chapters: Vec<bloodfin.api.Chapter>, duration_ms: i64, w: f32) -> Vec<f32> {
