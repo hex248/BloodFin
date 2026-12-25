@@ -208,7 +208,15 @@ diff -ru a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
 diff -ru a/pkg/ui/win/shell_win.c b/pkg/ui/win/shell_win.c
 --- a/pkg/ui/win/shell_win.c
 +++ b/pkg/ui/win/shell_win.c
-@@ -297,6 +297,7 @@
+@@ -199,6 +199,7 @@
+     wc.style = CS_HREDRAW | CS_VREDRAW;
+     wc.lpfnWndProc = blood_win_wndproc;
+     wc.hInstance = GetModuleHandleW(NULL);
++    wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(1)); // The program's own, NULL without one
+     wc.hCursor = NULL; // Managed per-window in WM_SETCURSOR
+     wc.hbrBackground = NULL; // Avoid white GDI flash before first D3D12 frame
+     wc.lpszClassName = L"BloodUiWindowClass";
+@@ -297,6 +298,7 @@
      WINDOWPLACEMENT   saved_placement;
      DWORD             saved_style;
      HCURSOR           hcursor;
@@ -216,7 +224,7 @@ diff -ru a/pkg/ui/win/shell_win.c b/pkg/ui/win/shell_win.c
      uint32_t          last_mods;
      uint16_t          pending_high_surrogate;
      char              title[256];
-@@ -1066,6 +1067,10 @@
+@@ -1066,6 +1068,10 @@
  
          case WM_SETCURSOR:
              if (LOWORD(lp) == HTCLIENT) {
@@ -227,7 +235,7 @@ diff -ru a/pkg/ui/win/shell_win.c b/pkg/ui/win/shell_win.c
                  SetCursor(s->hcursor ? s->hcursor : LoadCursorW(NULL, IDC_ARROW));
                  return TRUE;
              }
-@@ -1262,7 +1267,7 @@
+@@ -1262,7 +1268,7 @@
  
          case WM_MOUSEWHEEL: {
              short delta = (short)HIWORD(wp);
@@ -236,7 +244,7 @@ diff -ru a/pkg/ui/win/shell_win.c b/pkg/ui/win/shell_win.c
              (void)push_event_shell(s, (HostEvent){
                  .kind = EV_SCROLL,
                  .mods = win_current_mods(),
-@@ -1275,7 +1280,7 @@
+@@ -1275,7 +1281,7 @@
  
          case WM_MOUSEHWHEEL: {
              short delta = (short)HIWORD(wp);
@@ -245,7 +253,7 @@ diff -ru a/pkg/ui/win/shell_win.c b/pkg/ui/win/shell_win.c
              (void)push_event_shell(s, (HostEvent){
                  .kind = EV_SCROLL,
                  .mods = win_current_mods(),
-@@ -1969,12 +1974,21 @@
+@@ -1969,12 +1975,21 @@
      }
      HCURSOR prev = s->hcursor;
      s->hcursor = LoadCursorW(NULL, idc);
@@ -268,7 +276,7 @@ diff -ru a/pkg/ui/win/shell_win.c b/pkg/ui/win/shell_win.c
  uint64_t ui_win_debug_error_count(uint64_t host) {
      BORROW_SHELL(s, host);
      if (!s || !s->gpu) return 0uLL;
-@@ -3589,22 +3603,85 @@
+@@ -3589,22 +3604,85 @@
      return n;
  }
  

@@ -1,0 +1,46 @@
+#!/bin/bash
+# makes BloodFin.app with every library inside, and a disk image of it in dist/. run after scripts/build.
+set -euo pipefail
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+cd "$root"
+version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"/\1/p' app/api.blood)
+id=dev.bloodfin.BloodFin
+app=dist/BloodFin.app
+rm -rf "$app"
+mkdir -p "$app/Contents"/{MacOS,Resources/licenses,Frameworks}
+cp build/bloodfin "$app/Contents/MacOS/"
+mkdir -p "$app/Contents/Resources/assets/fonts"
+cp assets/fonts/*.ttf "$app/Contents/Resources/assets/fonts/"
+cp assets/fonts/*.txt "$app/Contents/Resources/licenses/"
+cp pkg/LICENSE "$app/Contents/Resources/licenses/Blood.txt"
+sed "s/@VERSION@/$version/" packaging/mac/Info.plist > "$app/Contents/Info.plist"
+plutil -lint "$app/Contents/Info.plist"
+
+icons=$(mktemp -d)/icon.iconset
+mkdir "$icons"
+for size in 16 32 128 256 512; do
+    for scale in 1 2; do
+        pixels=$((size * scale))
+        name=icon_${size}x$size; [ $scale = 1 ] || name=$name@2x
+        from=$pixels; [ $pixels -ge 32 ] || from=32; [ $pixels -le 512 ] || from=512
+        sips -z $pixels $pixels "packaging/arch/$id-$from.png" --out "$icons/$name.png" >/dev/null
+    done
+done
+iconutil -c icns "$icons" -o "$app/Contents/Resources/BloodFin.icns"
+
+command -v dylibbundler >/dev/null || brew install --quiet dylibbundler
+dylibbundler -of -b -x "$app/Contents/MacOS/bloodfin" -d "$app/Contents/Frameworks" -p @executable_path/../Frameworks/ \
+    -s /opt/homebrew/lib > /dev/null
+# macs refuse to run arm64 programs without a signature, even one that names nobody.
+find "$app/Contents/Frameworks" -type f -exec codesign --force -s - {} +
+codesign --force -s - "$app"
+codesign --verify --deep --strict "$app"
+if find "$app/Contents" -type f \( -name '*.dylib' -o -name bloodfin \) -exec otool -L {} + | grep -E '^\s+(/opt/homebrew|/usr/local)'; then
+    echo "still needs homebrew's libraries" >&2
+    exit 1
+fi
+
+image=$(mktemp -d)
+cp -R "$app" "$image/"
+ln -s /Applications "$image/Applications"
+hdiutil create -quiet -ov -volname BloodFin -srcfolder "$image" -format UDZO "dist/BloodFin-$version-macos-arm64.dmg"

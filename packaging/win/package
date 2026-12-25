@@ -1,0 +1,30 @@
+#!/bin/bash
+# makes an installer and a zip in dist/. run after scripts/build, from the same prompt.
+set -euo pipefail
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+cd "$root"
+version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"/\1/p' app/api.blood)
+id=dev.bloodfin.BloodFin
+name=BloodFin-$version-windows-x86_64
+tree=dist/BloodFin
+rm -rf "$tree"
+mkdir -p "$tree/assets/fonts" "$tree/licenses"
+cp build/bloodfin.exe "$tree/BloodFin.exe"
+cp .deps/win/bin/*.dll "$tree/"
+cp assets/fonts/*.ttf "$tree/assets/fonts/"
+cp assets/fonts/*.txt "$tree/licenses/"
+cp pkg/LICENSE "$tree/licenses/Blood.txt"
+vcpkg=${VCPKG_INSTALLATION_ROOT:-$VCPKG_ROOT}
+for package in curl zlib vulkan-loader; do cp "$vcpkg/installed/x64-windows/share/$package/copyright" "$tree/licenses/$package.txt"; done
+
+tools=$(mktemp -d)
+curl -fsSL https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe -o "$tools/rcedit.exe"
+magick packaging/arch/$id-{256,128,64,48,32}.png \( packaging/arch/$id-32.png -resize 16x16 \) dist/bloodfin.ico
+"$tools/rcedit.exe" "$tree/BloodFin.exe" --set-icon dist/bloodfin.ico --set-file-version "$version" --set-product-version "$version" \
+    --set-version-string ProductName BloodFin --set-version-string FileDescription BloodFin
+# without this, windows opens a console beside the window.
+editbin -nologo -subsystem:windows "$tree/BloodFin.exe"
+
+rm -f "dist/$name.zip"
+(cd dist && 7z a -bso0 "$name.zip" BloodFin)
+"$(command -v iscc || echo '/c/Program Files (x86)/Inno Setup 6/ISCC.exe')" -Qp -DVersion="$version" "$(cygpath -w packaging/win/bloodfin.iss)"

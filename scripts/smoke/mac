@@ -1,7 +1,8 @@
 #!/bin/bash
-# signs in, plays the film and takes pictures of each step. smoke/mac APP OUT
+# signs in, plays the film and takes pictures of each step. smoke/mac APP OUT URL USER PASSWORD
 set -uo pipefail
-app=${1:?} out=${2:?}
+app=${1:?} out=${2:?} url=${3:?} user=${4:?} password=$5
+rm -rf ~/Library/Application\ Support/BloodFin
 mkdir -p "$out"
 keys() { osascript -e "tell application \"System Events\" to $1"; }
 # one key at a time: a build machine draws slowly, and the toolkit only holds a few keys per frame.
@@ -10,8 +11,8 @@ shot() { screencapture -x "$out/$1.png"; }
 "$app" > "$out/app.log" 2>&1 &
 pid=$!
 sleep 8; shot 1-start
-type http://localhost:8096; sleep 1; keys 'key code 36'; sleep 4; shot 2-sign-in
-type alice; keys 'key code 48'; sleep 1; type alice-pass; sleep 1; keys 'key code 36'; sleep 8; shot 3-home
+type "$url"; sleep 1; keys 'key code 36'; sleep 4; shot 2-sign-in
+type "$user"; keys 'key code 48'; sleep 1; type "$password"; sleep 1; keys 'key code 36'; sleep 8; shot 3-home
 keys 'key code 48'; sleep 1; keys 'key code 36'; sleep 8; shot 4-playing
 sleep 5; keys 'key code 48'; sleep 1; shot 5-controls
 keys 'keystroke "f"'; sleep 4; shot 6-fullscreen

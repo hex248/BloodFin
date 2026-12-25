@@ -4,6 +4,7 @@ name: Build
 on:
   workflow_dispatch:
     inputs:
+      linux: { type: boolean, default: true, description: Build for Linux }
       macos: { type: boolean, default: true, description: Build for macOS }
       windows: { type: boolean, default: true, description: Build for Windows }
       smoke: { type: boolean, default: true, description: Play a film and take pictures }
@@ -21,6 +22,17 @@ env:
   BLOOD_VERSION: 0.0.22
 
 jobs:
+  linux:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[linux]') || inputs.linux
+    strategy: { matrix: { format: [deb, appimage] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: packaging/linux/build ${{ matrix.format }}
+      - uses: actions/upload-artifact@v4
+        with: { name: "linux-${{ matrix.format }}", path: dist/ }
+
   windows:
     if: github.event_name == 'push' && contains(github.event.head_commit.message, '[win]') || inputs.windows
     runs-on: windows-2025
@@ -56,14 +68,20 @@ jobs:
           cp -n .deps/win/bin/vulkan-1.dll /c/Windows/System32/ || true
           . scripts/env && blood test app
           rm /c/Windows/System32/{libmpv-2,libcurl,libz}.dll
+      - run: packaging/win/package
       - name: Smoke test
         if: github.event_name == 'push' || inputs.smoke
         run: |
           scripts/smoke/server "$RUNNER_TEMP/server"
-          powershell -File scripts/smoke/win.ps1 "$(cygpath -w build/bloodfin.exe)" "$(cygpath -w "$PWD/smoke")"
+          # the installed program, away from everything the build left behind.
+          dist/BloodFin-*-setup.exe -VERYSILENT -SUPPRESSMSGBOXES
+          app=$(cygpath -w "$LOCALAPPDATA/Programs/BloodFin/BloodFin.exe")
+          export PATH=/c/Windows/System32:/c/Windows/System32/WindowsPowerShell/v1.0:/usr/bin
+          powershell -File scripts/smoke/win.ps1 "$app" "$(cygpath -w "$PWD/smoke/local")" http://localhost:8096 alice alice-pass
+          powershell -File scripts/smoke/win.ps1 "$app" "$(cygpath -w "$PWD/smoke/https")" https://demo.jellyfin.org/stable demo ""
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: windows, path: "smoke/\nbuild/" }
+        with: { name: windows, path: "smoke/\ndist/*.*\n!dist/*.app\n!dist/*.ico" }
 
   macos:
     if: github.event_name == 'push' && contains(github.event.head_commit.message, '[mac]') || inputs.macos
@@ -86,11 +104,15 @@ jobs:
           exit ${bad:-0}
       - run: scripts/build
       - run: . scripts/env && blood test app
+      - run: packaging/mac/package
       - name: Smoke test
         if: github.event_name == 'push' || inputs.smoke
         run: |
           scripts/smoke/server "$RUNNER_TEMP/server"
-          scripts/smoke/mac build/bloodfin smoke
+          # without homebrew's libraries, as on anyone else's mac.
+          mv /opt/homebrew/opt /opt/homebrew/opt-hidden
+          scripts/smoke/mac dist/BloodFin.app/Contents/MacOS/bloodfin smoke/local http://localhost:8096 alice alice-pass
+          scripts/smoke/mac dist/BloodFin.app/Contents/MacOS/bloodfin smoke/https https://demo.jellyfin.org/stable demo ""
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: macos, path: "smoke/\nbuild/" }
+        with: { name: macos, path: "smoke/\ndist/*.*\n!dist/*.app\n!dist/*.ico" }

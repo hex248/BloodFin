@@ -1,5 +1,6 @@
-# signs in, plays the film and takes pictures of each step. win.ps1 APP OUT
-param([string]$App, [string]$Out)
+# signs in, plays the film and takes pictures of each step. win.ps1 APP OUT URL USER PASSWORD
+param([string]$App, [string]$Out, [string]$Url, [string]$User, [string]$Password)
+Remove-Item -Recurse -Force "$env:APPDATA/BloodFin" -ErrorAction SilentlyContinue
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 New-Item -ItemType Directory -Force $Out | Out-Null
 function Shot($name) {
@@ -14,8 +15,8 @@ function Write-Keys($text) { foreach ($c in $text.ToCharArray()) { [System.Windo
 $p = Start-Process $App -PassThru -RedirectStandardError "$Out/app.log"
 Start-Sleep 8; Shot 1-start
 (New-Object -ComObject WScript.Shell).AppActivate($p.Id) | Out-Null
-Write-Keys 'http://localhost:8096'; Keys '{ENTER}' 4; Shot 2-sign-in
-Write-Keys 'alice'; Keys '{TAB}' 1; Write-Keys 'alice-pass'; Keys '{ENTER}' 8; Shot 3-home
+Write-Keys $Url; Keys '{ENTER}' 4; Shot 2-sign-in
+Write-Keys $User; Keys '{TAB}' 1; Write-Keys $Password; Keys '{ENTER}' 8; Shot 3-home
 Keys '{TAB}' 1; Keys '{ENTER}' 8; Shot 4-playing
 Start-Sleep 5; Keys '{TAB}' 1; Shot 5-controls
 Keys 'f' 4; Shot 6-fullscreen
