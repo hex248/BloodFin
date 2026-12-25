@@ -1,6 +1,6 @@
 name: Build
 
-# started by hand: macs cost ten times the minutes on a private repository.
+# started by hand, for a release or a change that one system might mind.
 on:
   workflow_dispatch:
     inputs:

@@ -12,6 +12,7 @@ cp build/bloodfin.exe "$tree/BloodFin.exe"
 cp .deps/win/bin/*.dll "$tree/"
 cp assets/fonts/*.ttf "$tree/assets/fonts/"
 cp assets/fonts/*.txt "$tree/licenses/"
+cp LICENSE "$tree/licenses/BloodFin.txt"
 cp pkg/LICENSE "$tree/licenses/Blood.txt"
 cp .deps/win/licenses/*.txt "$tree/licenses/"
 

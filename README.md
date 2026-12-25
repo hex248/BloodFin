@@ -4,8 +4,6 @@
 
 A native Jellyfin client for Linux, macOS and Windows, written in [Blood](https://github.com/anomalyco/blood). It plays films and TV shows, and keeps several servers and users signed in at once.
 
-While this repository is private, the downloads and `git clone` below need a GitHub account that can see it.
-
 ## Install on Linux
 
 Packages for x86_64 are on the [releases page](https://github.com/hex248/BloodFin/releases).
@@ -160,3 +158,9 @@ blood test app
 - `patches/`: changes to Blood's UI toolkit
 
 Settings and the account list are in `accounts.json`, in `~/.config/bloodfin`, `~/Library/Application Support/BloodFin` or `%APPDATA%\BloodFin`. Set `BLOODFIN_MPV_LOG=1` to see mpv's messages.
+
+## License and credits
+
+BloodFin is free software under the [GNU General Public License](LICENSE), version 3 or any later version.
+
+The icon is based on the [Jellyfin logo](https://github.com/jellyfin/jellyfin-ux) by the Jellyfin project, changed and shared under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). BloodFin is not made or endorsed by the Jellyfin project.

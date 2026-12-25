@@ -21,7 +21,7 @@ install_into() {
         install -Dm644 packaging/arch/$id-$size.png "$1/usr/share/icons/hicolor/${size}x$size/apps/$id.png"
     done
     local doc=$1/usr/share/doc/bloodfin
-    install -Dm644 -t "$doc" README.md assets/fonts/*.txt
+    install -Dm644 -t "$doc" README.md LICENSE assets/fonts/*.txt
     install -Dm644 pkg/LICENSE "$doc/Blood.txt"
     local wgpu; wgpu=$(sed -n 's/^wgpu_version=//p' scripts/setup)
     for kind in MIT APACHE; do

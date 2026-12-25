@@ -1,11 +1,11 @@
-# packages the released .deb. while the repo is private, download that next to this file first.
+# packages the released .deb.
 pkgname=bloodfin-bin
 pkgver=0.3.2
 pkgrel=1
 pkgdesc="Native Jellyfin client"
 arch=(x86_64)
 url="https://github.com/hex248/BloodFin"
-license=(LicenseRef-unlicensed)
+license=(GPL-3.0-or-later)
 depends=(curl fontconfig freetype2 glib2 'glibc>=2.36' harfbuzz hicolor-icon-theme libglvnd libsecret libxcb libxkbcommon mpv
          vulkan-icd-loader wayland)
 optdepends=('org.freedesktop.secrets: stay signed in between launches')
