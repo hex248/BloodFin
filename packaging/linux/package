@@ -5,13 +5,14 @@ export BLOOD_CPU=x86-64 BLOOD_NO_RELR=1
 version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"/\1/p' app/api.blood)
 id=dev.bloodfin.BloodFin
 scripts/setup
-scripts/build
+# without the function and line of each possible crash, which take up a tenth of the program.
+scripts/build --strip-blame
 blood test app
 strip build/bloodfin
 
 # install_into ROOT: the files every format has.
 install_into() {
-    install -Dm755 -t "$1/usr/lib/bloodfin" build/bloodfin build/libwgpu_native.so
+    install -Dm755 -t "$1/usr/lib/bloodfin" build/bloodfin
     install -Dm644 -t "$1/usr/lib/bloodfin/assets/fonts" assets/fonts/*.ttf
     install -Dm644 -t "$1/usr/share/applications" packaging/arch/$id.desktop
     install -d "$1/usr/bin"
@@ -41,7 +42,7 @@ Version: $version
 Architecture: amd64
 Maintainer: BloodFin <noreply@github.com>
 Installed-Size: $(du -sk $tree/usr | cut -f1)
-Depends: $needs, libvulkan1
+Depends: $needs, libmpv2, libvulkan1
 Recommends: mesa-vulkan-drivers, gnome-keyring | kwalletmanager
 Section: video
 Priority: optional
@@ -58,9 +59,11 @@ appimage)
     base=https://github.com/linuxdeploy
     curl -fsSL "$base/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage" -o /tmp/linuxdeploy
     curl -fsSL https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage -o /tmp/appimagetool
+    # the program loads mpv by itself, so it has to be named here.
+    mpv=/usr/lib/x86_64-linux-gnu/libmpv.so
+    mpv=$(dirname $mpv)/$(objdump -p $mpv | sed -n 's/^ *SONAME *//p')
     chmod +x /tmp/linuxdeploy /tmp/appimagetool
-    /tmp/linuxdeploy --appdir $tree --deploy-deps-only $tree/usr/lib/bloodfin/bloodfin
-    rm $tree/usr/lib/libwgpu_native.so # it is beside the program already.
+    /tmp/linuxdeploy --appdir $tree --deploy-deps-only $tree/usr/lib/bloodfin/bloodfin --library "$mpv"
     # a computer's own copy of some libraries has to win: its graphics and sound drivers are made for
     # it. ours are spares, each in a folder of its own so AppRun can add just the missing ones.
     spare=$tree/usr/lib/spare
@@ -70,7 +73,7 @@ appimage)
         for file in $tree/usr/lib/$library.so.*; do [ ! -e "$file" ] || { keep "$file"; rm "$file"; }; done
     done
     # the ones linuxdeploy expects every computer to have, short of glibc and opengl, which can't be spared.
-    ldd $tree/usr/lib/bloodfin/bloodfin | sed -n 's/.* => \(\/[^ ]*\) .*/\1/p' | while read -r file; do
+    ldd $tree/usr/lib/bloodfin/bloodfin "$tree/usr/lib/${mpv##*/}" | sed -n 's/.* => \(\/[^ ]*\) .*/\1/p' | while read -r file; do
         case $file:$(basename "$file") in
         $tree/*) ;;
         *:libc.so* | *:libm.so* | *:libdl.so* | *:libpthread.so* | *:librt.so* | *:libresolv.so* | *:libGL* | *:libEGL* | *:libOpenGL*) ;;
@@ -82,6 +85,6 @@ appimage)
     cp $tree/usr/share/applications/$id.desktop $tree/
     cp packaging/arch/$id-256.png $tree/$id.png
     ln -s $id.png $tree/.DirIcon
-    /tmp/appimagetool --no-appstream $tree "/dist/BloodFin-$version-x86_64.AppImage"
+    /tmp/appimagetool --no-appstream --comp zstd --mksquashfs-opt -Xcompression-level --mksquashfs-opt 22 $tree "/dist/BloodFin-$version-x86_64.AppImage"
     ;;
 esac

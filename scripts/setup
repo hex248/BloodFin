@@ -6,7 +6,7 @@ set -eu
 blood_version=0.0.22
 blood_sha=ea5e116076cce0174282de8d9c7b2ba24ef6f4e2511085ef8c5291ae9c4f0fcb
 wgpu_version=v29.0.1.1
-wgpu_sha=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
+wgpu_commit=6aed50955d934ac36049ba8d002034841633ae02
 mpv_windows=mpv-dev-x86_64-20261108-git-55d3feb45c.7z
 mpv_windows_sha=7c147cb7ceaba717414e782ef4398de728f679db6e86daaa8aeb175670cb7994
 
@@ -22,10 +22,25 @@ fetch() {
 
 case $(uname -s) in
 Linux)
-    fetch "https://github.com/gfx-rs/wgpu-native/releases/download/$wgpu_version/wgpu-linux-x86_64-release.zip" "$tmp/wgpu.zip" "$wgpu_sha"
-    rm -rf "$root/.deps/wgpu"
-    mkdir -p "$root/.deps/wgpu"
-    unzip -qo "$tmp/wgpu.zip" -d "$root/.deps/wgpu"
+    wgpu=$root/.deps/wgpu
+    if [ "$(cat "$wgpu/commit" 2>/dev/null)" != "$wgpu_commit" ]; then
+        # the released library is three times the size: it also has opengl, two more shader languages
+        # and everything it could need to recover from a panic.
+        git init -q "$tmp/wgpu"
+        git -C "$tmp/wgpu" fetch -q --depth 1 https://github.com/gfx-rs/wgpu-native "$wgpu_commit"
+        git -C "$tmp/wgpu" -c advice.detachedHead=false checkout -q FETCH_HEAD
+        git -C "$tmp/wgpu" submodule -q update --init --depth 1
+        # it asks for one version of rust, but any recent one will do.
+        rm "$tmp/wgpu/rust-toolchain.toml"
+        (cd "$tmp/wgpu" && CARGO_PROFILE_RELEASE_OPT_LEVEL=z CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+            CARGO_PROFILE_RELEASE_PANIC=abort CARGO_PROFILE_RELEASE_STRIP=symbols \
+            cargo rustc --quiet --locked --release --no-default-features --features vulkan,wgsl --crate-type staticlib)
+        rm -rf "$wgpu"
+        mkdir -p "$wgpu/include/webgpu" "$wgpu/lib"
+        cp "$tmp/wgpu/ffi/wgpu.h" "$tmp/wgpu/ffi/webgpu-headers/webgpu.h" "$wgpu/include/webgpu/"
+        cp "$tmp/wgpu/target/release/libwgpu_native.a" "$wgpu/lib/"
+        echo "$wgpu_commit" > "$wgpu/commit"
+    fi
     ;;
 Darwin)
     brew install --quiet mpv

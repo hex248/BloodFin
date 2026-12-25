@@ -10,13 +10,13 @@ Package {
             c_flags: ["-Wall", "-Wextra"]
         }
         linux: Link {
-            c_sources: ["src/render.c", "src/copied.c", "src/video_linux.c", "src/desktop_linux.c", "src/protocols/idle-inhibit-unstable-v1.c"]
+            c_sources: ["src/render.c", "src/copied.c", "src/video_linux.c", "src/desktop_linux.c", "src/mpv_linux.c", "src/protocols/idle-inhibit-unstable-v1.c"]
             // glib keeps one header beside its libraries, which debian sorts by architecture.
             c_flags: [
                 "-std=gnu23", "-D_GNU_SOURCE", "-I/usr/include/libsecret-1", "-I/usr/include/glib-2.0", "-I/usr/lib/glib-2.0/include",
                 "-I/usr/lib/x86_64-linux-gnu/glib-2.0/include",
             ]
-            libs: ["mpv", "EGL", "wayland-egl", "wayland-client", "curl", "secret-1", "gio-2.0", "gobject-2.0", "glib-2.0", "m"]
+            libs: ["EGL", "wayland-egl", "wayland-client", "curl", "secret-1", "gio-2.0", "gobject-2.0", "glib-2.0", "m"]
         }
         macos: Link {
             c_sources: ["src/render.c", "src/video_mac.m", "src/desktop_mac.m"]

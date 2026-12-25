@@ -6,4 +6,4 @@ if [ "$(uname -s)" = Darwin ]; then
     exec "${BLOODFIN_CLANG:-clang}" -I"$brew/include" -L"$brew/lib" "$@"
 fi
 wgpu=$root/.deps/wgpu
-exec "${BLOODFIN_CLANG:-clang}" -DUI_LINUX_HAS_WGPU=1 -I"$wgpu/include" -L"$wgpu/lib" -Wl,-rpath,'$ORIGIN' "$@"
+exec "${BLOODFIN_CLANG:-clang}" -DUI_LINUX_HAS_WGPU=1 -I"$wgpu/include" -L"$wgpu/lib" "$@"

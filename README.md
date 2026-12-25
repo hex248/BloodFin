@@ -93,10 +93,10 @@ Close BloodFin and run `git pull` in the `BloodFin` folder. Then repeat step 3 w
 
 ## Build and run on Linux
 
-Install [Blood](https://github.com/anomalyco/blood), then the libraries. On Arch:
+Install [Blood](https://github.com/anomalyco/blood), then the libraries and [Rust](https://rustup.rs). On Arch:
 
 ```sh
-sudo pacman -S --needed clang lld curl unzip patch mpv libsecret glib2 wayland \
+sudo pacman -S --needed clang lld curl git patch mpv libsecret glib2 wayland \
     libglvnd libxkbcommon libxcb harfbuzz fontconfig freetype2
 ```
 
@@ -107,7 +107,7 @@ scripts/build
 build/bloodfin
 ```
 
-The first build runs `scripts/setup`, which downloads Blood's UI toolkit and the system's other libraries, applies `patches/`, and installs the Blood version this project uses. Run `scripts/setup` again after changing a patch or a pinned version; it replaces `pkg/`.
+The first build runs `scripts/setup`, which downloads Blood's UI toolkit, builds the graphics library it draws with, applies `patches/`, and installs the Blood version this project uses. Run `scripts/setup` again after changing a patch or a pinned version; it replaces `pkg/`.
 
 To move the program elsewhere, take the whole `build` folder: it needs the files beside it.
 
