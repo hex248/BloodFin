@@ -259,6 +259,7 @@ pub fn State.on_page_answer(mut s: State, tag: Tag, status: i64, body: [u8]) -> 
                 bloodfin.api.parse<Vec<bloodfin.api.Item>>(body) ?? []
             }
             s.pages[at].rows[row].items = move items
+            s.pages[at].rows[row].loaded = true
         }
         .PageItems { .. } | .Episodes { .. } => {
             // the viewer may have moved on to another season meanwhile.
@@ -311,6 +312,7 @@ priv fn State.on_views(mut s: State, status: i64, body: [u8]) {
         return
     }
     s.views = read_items(body).items.filter { view => is_video_library(view) }
+    s.views_loaded = true
     for at in 0..s.pages.len() {
         if s.pages[at].kind is .Home { s.load_latest(at) }
     }

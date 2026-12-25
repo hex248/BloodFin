@@ -388,10 +388,19 @@ priv fn draw_home(s: State, page: Page, g: Gallery, mut v: ui.View<Msg>) {
                 }
             } else { v.spacer("top", .Fill, .Fixed(BAR + 8.0)) }
             if !page.error.is_empty() && hero is .None { draw_problem(page.error, mut v) }
-            if !page.loading && hero is .None && page.error.is_empty() { draw_empty("Nothing here yet. Films and shows on this server will appear here.", mut v) }
+            let empty = empty_home(s, page)
+            if !empty.is_empty() { draw_empty(empty, mut v) }
             for i in 0..page.rows.len() { draw_row(s, page.rows[i], g, i, i < 2, mut v) }
         }
     }
+}
+
+/// What to say on a home page with no films. Empty when there are some, or an answer is still to come.
+pub fn empty_home(s: State, page: Page) -> str {
+    if !s.views_loaded || !page.error.is_empty() { return "" }
+    for row in page.rows { if !row.loaded || !row.items.is_empty() { return "" } }
+    // watched films aren't in the rows, so there can be plenty in the libraries.
+    if s.views.is_empty() { "Nothing here yet. Films and shows on this server will appear here." } else { "Nothing new to watch. Open a library above to see everything in it." }
 }
 
 /// The item the home page opens with: what the user is in the middle of, or something new.

@@ -41,6 +41,25 @@ test "home shows a row per film and show library, filled by tag" {
     assert !s.pages[0].loading
 }
 
+test "home only says it's empty once every row has come back with nothing" {
+    let s = signed_in()
+    s.views = []
+    s.views_loaded = false
+    let page = s.pages[0].serial
+    answer(mut s, .Row { page, row: 0 }, 200, r#"{"Items":[]}"#)
+    answer(mut s, .Row { page, row: 1 }, 200, r#"{"Items":[]}"#)
+    assert empty_home(s, s.pages[0]).is_empty()
+    answer(mut s, .Views, 200, r#"{"Items":[]}"#)
+    assert empty_home(s, s.pages[0]).starts_with("Nothing here yet")
+    answer(mut s, .Views, 200, r#"{"Items":[{"Id":"v1","Name":"Films","CollectionType":"movies"}]}"#)
+    assert empty_home(s, s.pages[0]).is_empty()
+    answer(mut s, .Row { page, row: 2 }, 200, "[]")
+    assert empty_home(s, s.pages[0]).starts_with("Nothing new")
+    // a film without a backdrop still counts.
+    answer(mut s, .Row { page, row: 2 }, 200, r#"[{"Id":"plain"}]"#)
+    assert empty_home(s, s.pages[0]).is_empty()
+}
+
 test "an answer for a page no longer open is ignored" {
     let s = signed_in()
     tell(mut s, .OpenItem { id: "m1", name: "Film", kind: "Movie" })

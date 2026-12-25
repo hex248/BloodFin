@@ -75,6 +75,7 @@ priv fn State.leave_session(mut s: State) {
     s.session = Session {}
     s.form = Form {}
     s.views = []
+    s.views_loaded = false
     s.pages = []
     s.menu = .None
     s.notice = ""

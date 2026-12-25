@@ -77,5 +77,5 @@ test "playback_request is valid JSON with only the chosen tracks" {
 
 test "authorization names the token only once there is one" {
     assert !authorization("d", "").contains("Token")
-    assert authorization("d", "t").ends_with(r#"DeviceId="d", Version="0.2.0", Token="t""#)
+    assert authorization("d", "t").ends_with(r#"DeviceId="d", Version="0.2.1", Token="t""#)
 }

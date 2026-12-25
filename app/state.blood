@@ -137,6 +137,8 @@ pub struct Row {
     pub items: Vec<bloodfin.api.Item> = []
     pub first: u64 = 0
     pub wide: bool = false
+    /// Its first answer has come.
+    pub loaded: bool = false
 }
 
 pub struct Page {
@@ -251,6 +253,8 @@ pub struct State {
     pub era: u64 = 0
     pub form: Form = Form {}
     pub views: Vec<bloodfin.api.Item> = []
+    /// The server has said which libraries there are.
+    pub views_loaded: bool = false
     pub pages: Vec<Page> = []
     pub serial: u64 = 0
     pub menu: Menu = .None
