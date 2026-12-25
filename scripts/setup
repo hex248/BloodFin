@@ -47,7 +47,9 @@ MINGW* | MSYS*)
     built=$vcpkg/installed/x64-windows
     cp -r "$built/include/curl" "$win/include/"
     cp "$built/lib/libcurl.lib" "$win/lib/"
-    cp "$built/bin/libcurl.dll" "$built/bin/vulkan-1.dll" "$win/bin/"
+    cp "$built/bin/libcurl.dll" "$built/bin/libz.dll" "$built/bin/vulkan-1.dll" "$win/bin/"
+    # not every computer has microsoft's c runtime installed.
+    cp "$(cygpath -u "${VCToolsRedistDir:?run this from a visual studio developer prompt}")"x64/Microsoft.VC*.CRT/vcruntime140.dll "$win/bin/"
     ;;
 *)
     echo "bloodfin builds on linux, macos and windows" >&2

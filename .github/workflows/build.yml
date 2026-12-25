@@ -54,7 +54,7 @@ jobs:
           # blood runs tests without our PATH, so their dlls have to be somewhere windows always looks.
           cp .deps/win/bin/*.dll /c/Windows/System32/
           . scripts/env && blood test app
-          rm /c/Windows/System32/{libmpv-2,libcurl,vulkan-1}.dll
+          rm /c/Windows/System32/{libmpv-2,libcurl,libz}.dll
       - name: Smoke test
         if: github.event_name == 'push' || inputs.smoke
         run: |
