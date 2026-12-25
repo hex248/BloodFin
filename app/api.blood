@@ -183,7 +183,12 @@ pub fn parse<T: std.Json>(body: [u8]) -> Option<T> {
 
 /// The `Authorization` value naming this app and device. `token` is empty before sign-in.
 pub fn authorization(device_id: str, token: str) -> str {
-    let s = "MediaBrowser Client=\"BloodFin\", Device=\"Linux\", DeviceId=\"$device_id\", Version=\"$VERSION\""
+    let device = match std.os.target() {
+        .MacOs => "Mac"
+        .Windows => "Windows"
+        _ => "Linux"
+    }
+    let s = "MediaBrowser Client=\"BloodFin\", Device=\"$device\", DeviceId=\"$device_id\", Version=\"$VERSION\""
     if !token.is_empty() { s.push(", Token=\"$token\"") }
     s
 }

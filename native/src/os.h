@@ -75,6 +75,10 @@ static inline void bf_wipe(void *p, size_t len) {
 }
 #endif
 
+// the system's certificate authorities as a file, for libraries that were built on another computer and
+// look in the wrong place. NULL when they find them without help.
+const char *bf_ca_file(void);
+
 // wakes the ui thread, which watches bf_signal_fd. a raised signal stays up until it is cleared.
 typedef enum { BF_SIGNAL_QUEUE, BF_SIGNAL_PLAYER, BF_SIGNALS } BfSignal;
 int32_t bf_signal_fd(BfSignal which);

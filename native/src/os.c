@@ -7,6 +7,8 @@ void blood_win_signal(int32_t fd, bool up);
 int32_t bf_signal_fd(BfSignal which) { return (int32_t)which; }
 void    bf_signal_raise(BfSignal which) { blood_win_signal((int32_t)which, true); }
 void    bf_signal_clear(BfSignal which) { blood_win_signal((int32_t)which, false); }
+
+const char *bf_ca_file(void) { return NULL; }
 #else
 #include <fcntl.h>
 #include <unistd.h>
@@ -42,5 +44,19 @@ void bf_signal_clear(BfSignal which) {
     char drained[256];
     int  fd = bf_signal_fd(which);
     while (read(fd, drained, sizeof(drained)) > 0) {}
+}
+
+const char *bf_ca_file(void) {
+    static const char *const places[] = {
+        "/etc/ssl/certs/ca-certificates.crt", // debian, arch, alpine
+        "/etc/pki/tls/certs/ca-bundle.crt",   // fedora
+        "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+        "/etc/ssl/ca-bundle.pem", // opensuse
+        "/etc/ssl/cert.pem",      // macos
+    };
+    for (size_t i = 0; i < sizeof(places) / sizeof(*places); i++) {
+        if (access(places[i], R_OK) == 0) return places[i];
+    }
+    return NULL;
 }
 #endif

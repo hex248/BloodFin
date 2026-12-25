@@ -164,6 +164,7 @@ static bool create_mpv(Player *p) {
         if (error < 0) fprintf(stderr, "mpv option %s: %s\n", options[i][0], mpv_error_string(error));
     }
     mpv_request_log_messages(p->mpv, getenv("BLOODFIN_MPV_LOG") ? "v" : "error");
+    if (bf_ca_file() && mpv_set_option_string(p->mpv, "tls-ca-file", bf_ca_file()) < 0) return false;
     if (!bf_video_configure(p->video, p->mpv) || mpv_initialize(p->mpv) < 0) return false;
     observe(p->mpv);
     return true;

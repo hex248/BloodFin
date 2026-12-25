@@ -162,6 +162,17 @@ static bool add_headers(Request *r, const uint8_t *headers, size_t len) {
     return true;
 }
 
+static bool allow_protocols(CURL *easy, bool secure) {
+#if LIBCURL_VERSION_NUM >= 0x075500
+    return curl_easy_setopt(easy, CURLOPT_PROTOCOLS_STR, "http,https") == CURLE_OK
+        && curl_easy_setopt(easy, CURLOPT_REDIR_PROTOCOLS_STR, secure ? "https" : "http,https") == CURLE_OK;
+#else
+    const long web = CURLPROTO_HTTP | CURLPROTO_HTTPS;
+    return curl_easy_setopt(easy, CURLOPT_PROTOCOLS, web) == CURLE_OK
+        && curl_easy_setopt(easy, CURLOPT_REDIR_PROTOCOLS, secure ? (long)CURLPROTO_HTTPS : web) == CURLE_OK;
+#endif
+}
+
 uint32_t bf_http_start(const uint8_t *method, size_t method_len, const uint8_t *url, size_t url_len,
                        const uint8_t *headers, size_t headers_len, const uint8_t *body, size_t body_len,
                        uint32_t timeout_ms) {
@@ -175,8 +186,7 @@ uint32_t bf_http_start(const uint8_t *method, size_t method_len, const uint8_t *
     CURL *easy = r->easy;
     bool ok = curl_easy_setopt(easy, CURLOPT_URL, url_text) == CURLE_OK
         // redirects may upgrade to https, but never step down from it or leave the web.
-        && curl_easy_setopt(easy, CURLOPT_PROTOCOLS_STR, "http,https") == CURLE_OK
-        && curl_easy_setopt(easy, CURLOPT_REDIR_PROTOCOLS_STR, strncasecmp(url_text, "https:", 6) == 0 ? "https" : "http,https") == CURLE_OK;
+        && allow_protocols(easy, strncasecmp(url_text, "https:", 6) == 0);
     if (!ok) goto fail;
     // a redirect must not carry a password or report to some other server.
     r->writes = strcmp(method_text, "GET") != 0;
@@ -185,6 +195,7 @@ uint32_t bf_http_start(const uint8_t *method, size_t method_len, const uint8_t *
     curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT_MS, CONNECT_MS);
     curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, (long)timeout_ms);
     curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
+    if (bf_ca_file()) curl_easy_setopt(easy, CURLOPT_CAINFO, bf_ca_file());
     curl_easy_setopt(easy, CURLOPT_ACCEPT_ENCODING, "");
     curl_easy_setopt(easy, CURLOPT_USERAGENT, "BloodFin");
     curl_easy_setopt(easy, CURLOPT_HTTPHEADER, r->headers);

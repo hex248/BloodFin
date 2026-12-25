@@ -1,0 +1,17 @@
+#!/bin/bash
+# builds a linux package in a container. build deb|appimage, result in dist/
+set -euo pipefail
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+case ${1:?usage: build deb|appimage} in
+deb) base=debian:12 codename=bookworm ;;
+appimage) base=ubuntu:22.04 codename=jammy ;;
+*) echo "deb or appimage" >&2; exit 1 ;;
+esac
+blood=$(sed -n 's/^blood_version=//p' "$root/scripts/setup")
+docker build -q -t "bloodfin-build-$1" --build-arg base=$base --build-arg codename=$codename --build-arg blood="$blood" "$root/packaging/linux"
+mkdir -p "$root/dist"
+# a copy of the sources, so nothing built for this computer gets mixed in.
+tar -C "$root" -c --exclude=./.git --exclude=./build --exclude=./pkg --exclude=./.deps --exclude=./.blood --exclude=./dist \
+    --exclude='*.tar.gz' --exclude='*.pkg.tar.*' . \
+    | docker run --rm -i -v "$root/dist:/dist" "bloodfin-build-$1" \
+        sh -c "mkdir /tmp/src && cd /tmp/src && tar x && packaging/linux/package $1 && chown $(id -u):$(id -g) /dist/*"

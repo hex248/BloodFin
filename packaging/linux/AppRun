@@ -1,0 +1,13 @@
+#!/bin/sh
+here=$(dirname "$(readlink -f "$0")")
+# stand in only for the libraries this computer lacks.
+known=$(PATH="$PATH:/sbin:/usr/sbin" ldconfig -p 2>/dev/null)
+for folder in "$here"/usr/lib/spare/*; do
+    case $known in
+    *"${folder##*/} ("*) ;;
+    *) export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$folder" ;;
+    esac
+done
+# this computer's own plug-ins for glib don't fit the bundled one.
+export GIO_MODULE_DIR="$here/usr/lib/gio-modules"
+exec "$here/usr/lib/bloodfin/bloodfin" "$@"
