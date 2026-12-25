@@ -14,7 +14,10 @@ pub fn draw(s: State, g: Gallery, mut v: ui.View<Msg>) {
     v.key(.Escape, ui.Mods {}, .Escape)
     v.key(.F { n: 11 }, ui.Mods {}, .ToggleFullscreen)
     if s.play.active {
-        draw_player(s, g, mut v)
+        v.stack("playing", ui.Box { h: .Fill }) { mut v =>
+            draw_player(s, g, mut v)
+            if s.controls_shown() { draw_frame(s, mut v) }
+        }
         return
     }
     let bg = v.style(ui.Style { bg: .Some(rgb(BG)) })
@@ -26,7 +29,34 @@ pub fn draw(s: State, g: Gallery, mut v: ui.View<Msg>) {
             .SignIn => draw_sign_in(s, g, mut v)
             .Main => draw_main(s, g, mut v)
         }
+        draw_frame(s, mut v)
         if !s.notice.is_empty() { draw_notice(s.notice, mut v) }
+    }
+}
+
+/// The room the window's own buttons take from the right of a bar at the top.
+pub fn State.frame_room(s: State) -> f32 { if s.own_frame && !s.fullscreen { 124.0 } else { 0.0 } }
+
+/// Window buttons and a strip to drag the window by, on desktops that leave those to the app.
+priv fn draw_frame(s: State, mut v: ui.View<Msg>) {
+    if s.frame_room() == 0.0 { return }
+    v.row("frame", ui.Box { h: .Fixed(68.0), gap: 4.0, align: .Center, pad: ui.Insets { right: 8.0 } }) { mut v =>
+        // the main screen's bar has things to click, so only its empty part drags.
+        if s.play.active { v.spacer("back-button", .Fixed(84.0), .Fixed(1.0)) }
+        if s.screen is .Main && !s.play.active { v.space() } else { drag_strip(mut v) }
+        icon_button(mut v, "minimize", bloodfin.icon.MINUS, "Minimize", 34.0, false, .FrameAction { action: native.WINDOW_MINIMIZE })
+        icon_button(mut v, "maximize", bloodfin.icon.SQUARE, "Maximize", 34.0, false, .FrameAction { action: native.WINDOW_MAXIMIZE })
+        icon_button(mut v, "close", bloodfin.icon.X, "Close", 34.0, false, .CloseWindow)
+    }
+}
+
+priv fn drag_strip(mut v: ui.View<Msg>) {
+    v.stack("drag", ui.Box { h: .Fill }) { mut v => }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button: .Left, clicks } => .Send(.FrameAction { action: if clicks == 2 { native.WINDOW_MAXIMIZE } else { native.WINDOW_DRAG } })
+            _ => .Pass
+        }
     }
 }
 
@@ -45,6 +75,7 @@ priv fn draw_main(s: State, g: Gallery, mut v: ui.View<Msg>) {
     let page = s.pages.view_of()[s.pages.len() - 1].clone()
     v.key(.Char { ch: '/' }, ui.Mods {}, .OpenSearch)
     v.key(.Char { ch: 'k' }, ui.Mods { ctrl: true }, .OpenSearch)
+    v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .OpenSearch)
     v.key(.Left, ui.Mods { opt: true }, .GoBack)
     v.key(.F { n: 5 }, ui.Mods {}, .Refresh)
     v.key(.PageUp, ui.Mods {}, .Leap { by: -0.8 })
@@ -73,7 +104,7 @@ priv fn draw_main(s: State, g: Gallery, mut v: ui.View<Msg>) {
 priv fn libraries_in_bar(s: State, mut v: ui.View<Msg>) -> u64 {
     let font = ui.Font.sized(14.5, SEMIBOLD)
     // the back, search and account buttons, and the padding of the bar.
-    let left = v.width() - (GUTTER - 14.0) * 2.0 - 150.0
+    let left = v.width() - (GUTTER - 14.0) * 2.0 - 150.0 - s.frame_room()
     for name in ["Home", "Favorites"] { left -= v.measure_text(name, font) + 32.0 }
     let count: u64 = 0
     for view in s.views {
@@ -108,7 +139,7 @@ priv fn draw_bar(s: State, page: Page, g: Gallery, mut v: ui.View<Msg>) {
         }
         if fitting < s.views.len() { nav(mut v, "more", "More", hidden, .ToggleMenu { menu: .Libraries }) }
         nav(mut v, "favorites", "Favorites", page.kind is .Favorites, .OpenFavorites)
-        v.space()
+        if s.own_frame { drag_strip(mut v) } else { v.space() }
         icon_button(mut v, "search", bloodfin.icon.SEARCH, "Search", 38.0, false, .OpenSearch)
         v.spacer("gap", .Fixed(6.0), .Fixed(1.0))
         let round = v.style(ui.Style { corners: .Circle, hover_opacity: .Some(0.8) })
@@ -117,6 +148,7 @@ priv fn draw_bar(s: State, page: Page, g: Gallery, mut v: ui.View<Msg>) {
             avatar(mut v, g, "me", s.session.url, s.session.user, s.session.user_name, s.session.image_tag, 36.0)
         }
         v.describe(if s.menu is .Accounts { ui.EXPANDED } else { 0 }, "Accounts")
+        if s.frame_room() > 0.0 { v.spacer("frame-room", .Fixed(s.frame_room() - 20.0), .Fixed(1.0)) }
     }
 }
 

@@ -1,0 +1,365 @@
+diff -ru a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -858,7 +858,8 @@
+         destroy_shell(s, false);
+         return 0uLL;
+     }
+-    if (s->is_panel && (s->kind == UI_SURFACE_WAYLAND || s->x11_argb_colormap)) {
++    // Standard Wayland windows blend too, so an app can show a subsurface below its own pixels.
++    if (s->kind == UI_SURFACE_WAYLAND || (s->is_panel && s->x11_argb_colormap)) {
+         ui_gpu_enable_transparency(s->gpu);
+     }
+     uint64_t handle = ui_host_table_alloc(&g_shells, s);
+@@ -2087,6 +2088,14 @@
+     return s->kind == UI_SURFACE_HEADLESS ? 1u : 0u;
+ }
+ 
++// Hides or shows the pointer while it is over the window.
++void blood_linux_hide_cursor(uint64_t host, bool hidden) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead) return;
++    if (s->kind == UI_SURFACE_WAYLAND) wayland_hide_cursor(s, hidden);
++    else if (s->kind == UI_SURFACE_XCB) x11_hide_cursor(s, hidden);
++}
++
+ uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_t rects_len, uint64_t blocking_len) {
+     if (blocking_len > rects_len) return 0uLL;
+     if (rects_len > (uint64_t)UI_OVERLAY_HIT_CAP || (rects_len > 0uLL && !rects)) return 0uLL;
+diff -ru a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
+--- a/pkg/ui/linux/shell_linux.h
++++ b/pkg/ui/linux/shell_linux.h
+@@ -181,6 +181,9 @@
+     bool                  configured;
+     int32_t               pending_w, pending_h;
+     bool                  pending_full;
++    bool                  maximized;
++    bool                  server_deco; // the compositor draws the frame
++    uint32_t              press_serial; // of the last left press
+     bool                  acked_full; // the last acked configure was fullscreen
+     double                ptr_x, ptr_y;
+     bool                  axis_fine;
+@@ -323,6 +326,7 @@
+ UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s);
+ UI_LINUX_INTERNAL void     wayland_set_title(LinuxShell *s);
+ UI_LINUX_INTERNAL uint64_t wayland_set_cursor(LinuxShell *s, uint32_t kind);
++UI_LINUX_INTERNAL void     wayland_hide_cursor(LinuxShell *s, bool hidden);
+ UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMetrics *out);
+ #if UI_LINUX_HAS_TEXT_INPUT
+ UI_LINUX_INTERNAL uint64_t wayland_sync_ime_cursor(LinuxShell *s, UiImeCursor next);
+@@ -338,6 +342,7 @@
+ UI_LINUX_INTERNAL void     pump_x11(LinuxShell *s);
+ UI_LINUX_INTERNAL void     x11_wait(LinuxShell *s, uint64_t host, int timeout);
+ UI_LINUX_INTERNAL void     x11_set_visible(LinuxShell *s);
++UI_LINUX_INTERNAL void     x11_hide_cursor(LinuxShell *s, bool hidden);
+ UI_LINUX_INTERNAL uint64_t x11_set_window_level(LinuxShell *s, uint64_t level);
+ UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s);
+ UI_LINUX_INTERNAL void     x11_set_title(LinuxShell *s);
+diff -ru a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
+--- a/pkg/ui/linux/wayland_linux.c
++++ b/pkg/ui/linux/wayland_linux.c
+@@ -52,6 +52,16 @@
+     WaylandRegistry *reg = wayland_registry(s);
+     return reg && reg->surface;
+ }
++
++// Lends the window's display and surface so an app can attach its own subsurface. Answers the
++// buffer scale, or 0 when this is not a live Wayland window. Both stay owned by the window.
++uint64_t blood_linux_wayland_surface(uint64_t handle, struct wl_display **display, struct wl_surface **surface) {
++    BORROW_SHELL(s, handle);
++    if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND || !s->wl_surf || !display || !surface) return 0;
++    *display = s->wl_dpy;
++    *surface = s->wl_surf;
++    return s->wl_buffer_scale > 0 ? (uint64_t)s->wl_buffer_scale : 1;
++}
+ #endif
+ 
+ #define WL_CLIP_MAX              (4u * 1024u * 1024u)
+@@ -533,6 +543,50 @@
+     return 1uLL;
+ }
+ 
++// Hides or shows the pointer over the window. It shows again by itself once it leaves and returns.
++UI_LINUX_INTERNAL void wayland_hide_cursor(LinuxShell *s, bool hidden) {
++    if (!s->wl_ptr || !s->ptr_inside) return;
++    if (hidden) wl_pointer_set_cursor(s->wl_ptr, s->ptr_serial, NULL, 0, 0);
++    else (void)apply_cursor(s, s->cur_kind);
++    wl_display_flush(s->wl_dpy);
++}
++
++// 1 when the compositor leaves the title bar to the app, as GNOME does, so the app has to offer its own.
++uint64_t blood_linux_needs_controls(uint64_t handle) {
++    BORROW_SHELL(s, handle);
++    return s && !s->dead && s->kind == UI_SURFACE_WAYLAND && s->xdg_top && !s->is_panel && !s->server_deco;
++}
++
++// 0 drags the window by the press now under way, 1 minimizes it, 2 maximizes or restores it.
++void blood_linux_window_action(uint64_t handle, uint32_t action) {
++    BORROW_SHELL(s, handle);
++    if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND || !s->xdg_top) return;
++    if (action == 0u && s->wl_seat && s->ptr_down) {
++        // the compositor takes the pointer, and never sends the release.
++        s->ptr_down = false;
++        push_point(s, EV_UP, xkb_mods(s->xkb_st), -1.0, -1.0);
++        xdg_toplevel_move(s->xdg_top, s->wl_seat, s->press_serial);
++    } else if (action == 1u) {
++        xdg_toplevel_set_minimized(s->xdg_top);
++    } else if (action == 2u) {
++        if (s->maximized) xdg_toplevel_unset_maximized(s->xdg_top);
++        else xdg_toplevel_set_maximized(s->xdg_top);
++    }
++    wl_display_flush(s->wl_dpy);
++}
++
++// The edge a press would resize, for a window whose frame is its own to provide.
++static uint32_t resize_edge(const LinuxShell *s) {
++    if (s->server_deco || s->is_panel || !s->xdg_top || s->fullscreen || s->maximized) return XDG_TOPLEVEL_RESIZE_EDGE_NONE;
++    const double grip = 6.0;
++    uint32_t edge = XDG_TOPLEVEL_RESIZE_EDGE_NONE;
++    if (s->ptr_y < grip) edge |= XDG_TOPLEVEL_RESIZE_EDGE_TOP;
++    else if (s->ptr_y >= (double)s->h_pt - grip) edge |= XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM;
++    if (s->ptr_x < grip) edge |= XDG_TOPLEVEL_RESIZE_EDGE_LEFT;
++    else if (s->ptr_x >= (double)s->w_pt - grip) edge |= XDG_TOPLEVEL_RESIZE_EDGE_RIGHT;
++    return edge;
++}
++
+ static void ptr_enter(void *d, struct wl_pointer *p, uint32_t ser, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y) {
+     (void)p;
+     LinuxShell *s = d;
+@@ -572,16 +626,22 @@
+     LinuxShell *s = d;
+     if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
+     if (button == 0x110u) {
++        uint32_t edge = state == WL_POINTER_BUTTON_STATE_PRESSED ? resize_edge(s) : XDG_TOPLEVEL_RESIZE_EDGE_NONE;
++        if (edge != XDG_TOPLEVEL_RESIZE_EDGE_NONE) {
++            xdg_toplevel_resize(s->xdg_top, s->wl_seat, ser, edge);
++            return;
++        }
++        s->press_serial = ser;
+         s->ptr_down = state == WL_POINTER_BUTTON_STATE_PRESSED;
+         push_point(s, s->ptr_down ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
+     }
+ }
+-// Wayland scrolls down by positive points; the Mac's deltas run the other way, a wheel notch at 24.
++// Wayland scrolls down by positive points; the Mac's deltas run the other way. A wheel notch moves about 90.
+ static void ptr_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis, wl_fixed_t v) {
+     (void)p; (void)t;
+     LinuxShell *s = d;
+     if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL) return;
+-    double dy = -wl_fixed_to_double(v) * (s->axis_fine ? 1.0 : 2.4);
++    double dy = -wl_fixed_to_double(v) * (s->axis_fine ? 1.0 : 6.0);
+     ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = xkb_mods(s->xkb_st), .b = clamp_fp16(dy), .t_ns = mono_ns() });
+ }
+ static void ptr_frame(void *d, struct wl_pointer *p) { (void)d; (void)p; }
+@@ -720,9 +780,11 @@
+     s->pending_w = w;
+     s->pending_h = h;
+     s->pending_full = false;
++    s->maximized = false;
+     const uint32_t *st;
+     wl_array_for_each(st, states) {
+         if (*st == XDG_TOPLEVEL_STATE_FULLSCREEN) s->pending_full = true;
++        if (*st == XDG_TOPLEVEL_STATE_MAXIMIZED) s->maximized = true;
+     }
+ }
+ static void top_close(void *d, struct xdg_toplevel *t) {
+@@ -837,7 +899,10 @@
+ };
+ #endif
+ 
+-static void deco_configure(void *d, struct zxdg_toplevel_decoration_v1 *deco, uint32_t mode) { (void)d; (void)deco; (void)mode; }
++static void deco_configure(void *d, struct zxdg_toplevel_decoration_v1 *deco, uint32_t mode) {
++    (void)deco;
++    ((LinuxShell *)d)->server_deco = mode == ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
++}
+ static const struct zxdg_toplevel_decoration_v1_listener deco_l = { .configure = deco_configure };
+ 
+ static void layer_configure(void *data, struct zwlr_layer_surface_v1 *surface,
+diff -ru a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
+--- a/pkg/ui/linux/x11_linux.c
++++ b/pkg/ui/linux/x11_linux.c
+@@ -1659,6 +1659,26 @@
+     return 1u;
+ }
+ 
++UI_LINUX_INTERNAL void x11_hide_cursor(LinuxShell *s, bool hidden) {
++    if (!s->xcb || !s->xwin) return;
++    xcb_cursor_t blank = XCB_CURSOR_NONE;
++    if (hidden) {
++        xcb_pixmap_t dot = xcb_generate_id(s->xcb);
++        xcb_gcontext_t gc = xcb_generate_id(s->xcb);
++        blank = xcb_generate_id(s->xcb);
++        xcb_create_pixmap(s->xcb, 1, dot, s->xwin, 1, 1);
++        xcb_create_gc(s->xcb, gc, dot, XCB_GC_FOREGROUND, &(uint32_t){ 0 });
++        xcb_poly_fill_rectangle(s->xcb, dot, gc, 1, &(xcb_rectangle_t){ 0, 0, 1, 1 });
++        xcb_create_cursor(s->xcb, blank, dot, dot, 0, 0, 0, 0, 0, 0, 0, 0);
++        xcb_free_gc(s->xcb, gc);
++        xcb_free_pixmap(s->xcb, dot);
++    }
++    xcb_change_window_attributes(s->xcb, s->xwin, XCB_CW_CURSOR, &blank);
++    // the window keeps its own reference.
++    if (blank != XCB_CURSOR_NONE) xcb_free_cursor(s->xcb, blank);
++    xcb_flush(s->xcb);
++}
++
+ #else
+ typedef int ui_linux_x11_stub_t;
+ #endif
+diff -ru a/pkg/ui/win/shell_win.c b/pkg/ui/win/shell_win.c
+--- a/pkg/ui/win/shell_win.c
++++ b/pkg/ui/win/shell_win.c
+@@ -297,6 +297,7 @@
+     WINDOWPLACEMENT   saved_placement;
+     DWORD             saved_style;
+     HCURSOR           hcursor;
++    bool              cursor_hidden;
+     uint32_t          last_mods;
+     uint16_t          pending_high_surrogate;
+     char              title[256];
+@@ -1066,6 +1067,10 @@
+ 
+         case WM_SETCURSOR:
+             if (LOWORD(lp) == HTCLIENT) {
++                if (s->cursor_hidden) {
++                    SetCursor(NULL);
++                    return TRUE;
++                }
+                 SetCursor(s->hcursor ? s->hcursor : LoadCursorW(NULL, IDC_ARROW));
+                 return TRUE;
+             }
+@@ -1262,7 +1267,7 @@
+ 
+         case WM_MOUSEWHEEL: {
+             short delta = (short)HIWORD(wp);
+-            double dy = ((double)delta / (double)WHEEL_DELTA) * 24.0;
++            double dy = ((double)delta / (double)WHEEL_DELTA) * 90.0;
+             (void)push_event_shell(s, (HostEvent){
+                 .kind = EV_SCROLL,
+                 .mods = win_current_mods(),
+@@ -1275,7 +1280,7 @@
+ 
+         case WM_MOUSEHWHEEL: {
+             short delta = (short)HIWORD(wp);
+-            double dx = -((double)delta / (double)WHEEL_DELTA) * 24.0;
++            double dx = -((double)delta / (double)WHEEL_DELTA) * 90.0;
+             (void)push_event_shell(s, (HostEvent){
+                 .kind = EV_SCROLL,
+                 .mods = win_current_mods(),
+@@ -1969,12 +1974,21 @@
+     }
+     HCURSOR prev = s->hcursor;
+     s->hcursor = LoadCursorW(NULL, idc);
+-    if (!s->headless && s->hwnd && s->hcursor != prev) {
++    if (!s->headless && s->hwnd && s->hcursor != prev && !s->cursor_hidden) {
+         SetCursor(s->hcursor);
+     }
+     return 1uLL;
+ }
+ 
++// Hides or shows the pointer while it is over the window.
++void blood_win_hide_cursor(uint64_t host, bool hidden) {
++    BORROW_SHELL(s, host);
++    if (!s || s->headless || !s->hwnd || s->cursor_hidden == hidden) return;
++    s->cursor_hidden = hidden;
++    POINT at;
++    if (GetCursorPos(&at) && WindowFromPoint(at) == s->hwnd) SetCursor(hidden ? NULL : s->hcursor ? s->hcursor : LoadCursorW(NULL, IDC_ARROW));
++}
++
+ uint64_t ui_win_debug_error_count(uint64_t host) {
+     BORROW_SHELL(s, host);
+     if (!s || !s->gpu) return 0uLL;
+@@ -3589,22 +3603,85 @@
+     return n;
+ }
+ 
+-// 44. blood_ui_watch_fd (unsupported on Windows; returns 0 cleanly)
++// 44. blood_ui_watch_fd. Windows has no descriptors to watch, so `fd` names a signal that any thread
++// raises with blood_win_signal. Like a readable descriptor, one stays raised until it is lowered.
++#define UI_WIN_SIGNALS 16
++typedef struct {
++    uint64_t host, handle;
++    uint32_t kind;
++    bool     up, armed;
++} WinSignal;
++static SRWLOCK   g_signal_mu = SRWLOCK_INIT;
++static WinSignal g_signals[UI_WIN_SIGNALS];
++
++static void deliver_signal(uint64_t host, uint32_t kind, int32_t fd) {
++    BORROW_SHELL(s, host);
++    if (!s) return;
++    (void)push_event_shell(s, (HostEvent){ .kind = kind, .a = fd, .t_ns = mono_ns() });
++    signal_wake(s);
++}
++
++// Delivers the signal once if it is both raised and armed.
++static void settle_signal(int32_t fd) {
++    AcquireSRWLockExclusive(&g_signal_mu);
++    WinSignal *w = &g_signals[fd];
++    bool     fire = w->up && w->armed && w->host != 0uLL;
++    uint64_t host = w->host;
++    uint32_t kind = w->kind;
++    if (fire) w->armed = false;
++    ReleaseSRWLockExclusive(&g_signal_mu);
++    if (fire) deliver_signal(host, kind, fd);
++}
++
++void blood_win_signal(int32_t fd, bool up) {
++    if (fd < 0 || fd >= UI_WIN_SIGNALS) return;
++    AcquireSRWLockExclusive(&g_signal_mu);
++    g_signals[fd].up = up;
++    ReleaseSRWLockExclusive(&g_signal_mu);
++    if (up) settle_signal(fd);
++}
++
++// A watch handle holds the signal below a count that tells one watch of it from the next.
++static WinSignal *signal_of_watch_locked(uint64_t watch) {
++    WinSignal *w = &g_signals[watch % UI_WIN_SIGNALS];
++    return watch != 0uLL && w->host != 0uLL && w->handle == watch ? w : NULL;
++}
++
+ uint64_t blood_ui_watch_fd(uint64_t host, int32_t fd, uint32_t event_kind) {
+-    (void)host; (void)fd; (void)event_kind;
+-    return 0uLL;
++    if (host == 0uLL || fd < 0 || fd >= UI_WIN_SIGNALS) return 0uLL;
++    static uint64_t watches;
++    AcquireSRWLockExclusive(&g_signal_mu);
++    WinSignal *w = &g_signals[fd];
++    uint64_t handle = 0uLL;
++    if (w->host == 0uLL) {
++        handle = ++watches * UI_WIN_SIGNALS + (uint64_t)fd;
++        *w = (WinSignal){ .host = host, .handle = handle, .kind = event_kind, .up = w->up, .armed = true };
++    }
++    ReleaseSRWLockExclusive(&g_signal_mu);
++    if (handle != 0uLL) settle_signal(fd);
++    return handle;
+ }
+ 
+-// 45. blood_ui_rearm_fd (unsupported on Windows; returns 0 cleanly)
++// 45. blood_ui_rearm_fd
+ uint64_t blood_ui_rearm_fd(uint64_t watch) {
+-    (void)watch;
+-    return 0uLL;
++    AcquireSRWLockExclusive(&g_signal_mu);
++    WinSignal *w = signal_of_watch_locked(watch);
++    if (w) w->armed = true;
++    ReleaseSRWLockExclusive(&g_signal_mu);
++    if (w) settle_signal((int32_t)(watch % UI_WIN_SIGNALS));
++    return w != NULL;
+ }
+ 
+-// 46. blood_ui_unwatch_fd (unsupported on Windows; returns 0 cleanly)
++// 46. blood_ui_unwatch_fd
+ uint64_t blood_ui_unwatch_fd(uint64_t watch) {
+-    (void)watch;
+-    return 0uLL;
++    AcquireSRWLockExclusive(&g_signal_mu);
++    WinSignal *w = signal_of_watch_locked(watch);
++    if (w) {
++        w->host = 0uLL;
++        w->armed = false;
++    }
++    ReleaseSRWLockExclusive(&g_signal_mu);
++    return w != NULL;
+ }
+ 
+ // 47. blood_ui_font_features (unsupported on Windows; returns 0 cleanly)

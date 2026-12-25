@@ -1,0 +1,13 @@
+# points blood's c compiler at this system's libraries. sourced from the project folder, for `blood
+# test` and `blood check` as well as builds.
+case $(uname -s) in
+MINGW* | MSYS*)
+    CPATH=$(cygpath -w "$PWD/.deps/win/include")
+    LIB="$(cygpath -w "$PWD/.deps/win/lib");${LIB:?run this from a visual studio developer prompt}"
+    PATH="$PWD/.deps/win/bin:$PATH"
+    export CPATH LIB PATH
+    ;;
+Darwin)
+    export BLOOD_CC="$PWD/scripts/cc" MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
+    ;;
+esac

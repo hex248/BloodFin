@@ -21,3 +21,5 @@ void     bf_queue_read(uint8_t *head, size_t head_cap, uint8_t *body, size_t bod
 void     bf_queue_wake(void);
 
 char *bf_dup(const uint8_t *text, size_t len);
+// answers the text's length, 0 when it does not fit.
+size_t bf_copy_out(const char *text, uint8_t *out, size_t cap);

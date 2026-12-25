@@ -98,6 +98,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .TakeFocus => cmds.focus(s.focus)
         .Escape => s.escape(mut cmds)
+        .FrameAction { action } => s.out.push(.FrameAction { action })
         .CloseWindow => {
             s.stop_playback()
             cmds.quit()

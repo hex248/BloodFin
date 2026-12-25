@@ -17,8 +17,8 @@ from fontTools.ttLib import TTFont, newTable
 from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
 
 ICONS = """arrow-left audio-lines captions check chevron-down chevron-left chevron-right circle-alert clock film
-heart house key-round layers list-video log-out maximize minimize pause play plus refresh-cw rotate-ccw rotate-cw
-search server settings skip-back skip-forward star trash-2 tv user users volume-1 volume-2 volume-x x""".split()
+heart house key-round layers list-video log-out maximize minimize minus pause play plus refresh-cw rotate-ccw rotate-cw
+search server settings skip-back skip-forward square star trash-2 tv user users volume-1 volume-2 volume-x x""".split()
 
 root = pathlib.Path(__file__).resolve().parent.parent
 source = pathlib.Path(sys.argv[1]) / "font"

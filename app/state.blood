@@ -72,6 +72,8 @@ pub enum Msg {
     Leap { by: f32 }
     TakeFocus
     Escape
+    /// One of `native.WINDOW_*`, for desktops where we draw the title bar.
+    FrameAction { action: u32 }
     CloseWindow
 }
 
@@ -127,6 +129,7 @@ pub enum Effect {
     MediaProgress { seeked: bool }
     MediaHide
     Awake { on: bool }
+    FrameAction { action: u32 }
 }
 
 pub struct Row {
@@ -255,6 +258,10 @@ pub struct State {
     pub notice_until_ms: u64 = 0
     pub play: Playing = Playing {}
     pub fullscreen: bool = false
+    /// True when the desktop draws no title bar, so the window has its own buttons.
+    pub own_frame: bool = false
+    /// The playing video, where the window has to draw it itself.
+    pub picture: ui.ImageId = ui.ImageId.none()
     pub now_ms: u64 = 0
     /// A random device id for the next sign-in, kept topped up by the event loop.
     pub new_device: str = ""

@@ -1,0 +1,89 @@
+name: Build
+
+# started by hand: macs cost ten times the minutes on a private repository.
+on:
+  workflow_dispatch:
+    inputs:
+      macos: { type: boolean, default: true, description: Build for macOS }
+      windows: { type: boolean, default: true, description: Build for Windows }
+      smoke: { type: boolean, default: true, description: Play a film and take pictures }
+  push:
+    branches: [cross-platform]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: 0.0.22
+  # any 64-bit computer, not only those made since 2013.
+  BLOOD_CPU: x86-64
+
+jobs:
+  windows:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[win]') || inputs.windows
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults: { run: { shell: bash } }
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Install Blood
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/v${{ env.BLOOD_VERSION }}/tools/install/install.ps1 -OutFile $env:RUNNER_TEMP/install.ps1
+          & $env:RUNNER_TEMP/install.ps1 -Version ${{ env.BLOOD_VERSION }}
+          "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
+      - run: scripts/setup
+      - name: Check the C sources
+        run: |
+          . scripts/env
+          for f in os queue http discovery player video_win desktop_win; do
+            clang -fsyntax-only -std=gnu23 -Wall -Wextra -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE -DCOBJMACROS -D_CRT_SECURE_NO_WARNINGS -Inative/src native/src/$f.c || bad=1
+          done
+          clang -fsyntax-only -std=c23 -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE -DCOBJMACROS -Ipkg/ui -Ipkg/ui/win -Ipkg/ui/mac pkg/ui/win/shell_win.c || bad=1
+          exit ${bad:-0}
+      - run: scripts/build
+      - run: . scripts/env && blood test app
+      - name: Smoke test
+        if: github.event_name == 'push' || inputs.smoke
+        run: |
+          scripts/smoke/server "$RUNNER_TEMP/server"
+          powershell -File scripts/smoke/win.ps1 "$(cygpath -w build/bloodfin.exe)" "$(cygpath -w "$PWD/smoke")"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: windows, path: "smoke/\nbuild/" }
+
+  macos:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[mac]') || inputs.macos
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version $BLOOD_VERSION
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: scripts/setup
+      - name: Check the C sources
+        run: |
+          for f in os.c queue.c http.c discovery.c player.c render.c video_mac.m desktop_mac.m; do
+            arc=; case $f in *.m) arc=-fobjc-arc ;; esac
+            clang -fsyntax-only -std=gnu23 $arc -Wall -Wextra -I/opt/homebrew/include -Inative/src native/src/$f || bad=1
+          done
+          exit ${bad:-0}
+      - run: scripts/build
+      - run: . scripts/env && blood test app
+      - name: Smoke test
+        if: github.event_name == 'push' || inputs.smoke
+        run: |
+          scripts/smoke/server "$RUNNER_TEMP/server"
+          scripts/smoke/mac build/bloodfin smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: macos, path: "smoke/\nbuild/" }

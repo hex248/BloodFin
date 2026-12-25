@@ -6,7 +6,7 @@ pub extern service HttpHost {
     fn stop(wait_ms: u32) -> () = "bf_http_stop"
 }
 
-/// Access tokens in the system keyring.
+/// Access tokens in the system's password store.
 pub extern service SecretHost {
     fn lookup(id: u32, server: [u8], user: [u8]) -> () = "bf_secret_lookup"
     fn store(id: u32, server: [u8], user: [u8], token: [u8]) -> () = "bf_secret_store"
@@ -27,11 +27,34 @@ pub const MEDIA_VOLUME: u32 = 9
 pub const MEDIA_CAN_NEXT: u32 = 1
 pub const MEDIA_CAN_PREVIOUS: u32 = 2
 
-/// Media keys and desktop playback controls over MPRIS.
+/// Media keys and the system's own playback controls.
 pub extern service MediaHost {
     fn show(title: [u8], subtitle: [u8], art_url: [u8], duration_ms: u64, flags: u32) -> () = "bf_media_show"
     fn progress(playing: u32, position_ms: u64, volume: u32, seeked: u32) -> () = "bf_media_progress"
     fn hide() -> () = "bf_media_hide"
+}
+
+pub const PLACE_ASSETS: u32 = 0
+pub const PLACE_CONFIG: u32 = 1
+
+pub const WINDOW_DRAG: u32 = 0
+pub const WINDOW_MINIMIZE: u32 = 1
+pub const WINDOW_MAXIMIZE: u32 = 2
+
+/// What differs between desktops.
+pub extern service SystemHost {
+    fn place(which: u32, mut out: [u8]) -> u64 = "bf_place"
+    /// 1 when the desktop leaves drawing a title bar to the app.
+    fn needs_controls(host: u64) -> u32 = "bf_window_needs_controls"
+    fn window(host: u64, action: u32) -> () = "bf_window_action"
+}
+
+/// The bundled files or the settings folder, `.None` when the system won't say.
+pub fn find_place(which: u32) -> Option<str> needs { native.SystemHost } {
+    let path: Vec<u8> = Vec.filled(4096, 0)
+    let len = native.SystemHost.place(which, mut path)
+    if len == 0 || len > path.len() { return .None }
+    .Some(std.bytes.to_str(path.view_of()[0..len]) catch { _ => return .None })
 }
 
 /// Jellyfin servers on the local network.

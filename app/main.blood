@@ -21,7 +21,7 @@ priv struct Desk {
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, native.PlayerHost, native.QueueHost, native.HttpHost, native.SecretHost, native.MediaHost, native.DiscoveryHost, std.sys.Host, std.tasks.PoolTasks } {
+    provide { ui.WindowHost, native.PlayerHost, native.QueueHost, native.HttpHost, native.SecretHost, native.MediaHost, native.DiscoveryHost, native.SystemHost, std.sys.Host, std.tasks.PoolTasks } {
         let jobs = std.sync.Channel.new<DecodeJob>(0)
         let done = std.sync.Channel.new<Decoded>(0)
         let code = scope {
@@ -50,13 +50,13 @@ priv fn decode_forever(jobs: std.sync.Channel<DecodeJob>, done: std.sync.Channel
 }
 
 priv fn run(jobs: std.sync.Channel<DecodeJob>, done: std.sync.Channel<Decoded>) -> u8
-    needs { ui.WindowHost, native.PlayerHost, native.QueueHost, native.HttpHost, native.SecretHost, native.MediaHost, native.DiscoveryHost, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
+    needs { ui.WindowHost, native.PlayerHost, native.QueueHost, native.HttpHost, native.SecretHost, native.MediaHost, native.DiscoveryHost, native.SystemHost, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     set_fonts(mut r)
     let g = Gallery.new()
     defer Gallery.close(move g)
-    let desk = Desk { requests: Map.new(), pictures: Map.new(), dir: config_dir() }
+    let desk = Desk { requests: Map.new(), pictures: Map.new(), dir: native.find_place(native.PLACE_CONFIG) ?? "." }
     let s = State { now_ms: now_ms() }
     if load_saved(desk.dir) is .Some(saved) { s.saved = saved.clone() } else {
         set_aside(desk.dir)
@@ -82,8 +82,11 @@ priv fn run(jobs: std.sync.Channel<DecodeJob>, done: std.sync.Channel<Decoded>) 
         { mut st, move msg, mut cmds => update(mut st, move msg, mut cmds) },
     ) {
         s.now_ms = now_ms()
+        let handle = r.window_handle(ui.app.MAIN)
+        s.own_frame = native.SystemHost.needs_controls(handle) == 1
         let news = drain_native(mut s, mut desk, mut g, jobs)
         if s.play.active && read_player(mut s) { news = true }
+        if desk.player_open && show_frame(mut s, handle) { news = true }
         if put_pictures(mut r, mut g, done) { news = true }
         take_step(mut s, mut r)
         settle(mut s, mut r, mut desk, mut g, jobs)
@@ -106,14 +109,8 @@ priv fn random_id() -> str needs { std.sys.Random } {
     id
 }
 
-/// `assets` beside the program itself.
-priv fn asset_dir() -> str needs { std.sys.Fs } {
-    let program = std.path.resolve("/proc/self/exe") catch { _ => "" }
-    std.path.join(std.path.parent(program) ?? ".", "assets")
-}
-
-priv fn set_fonts(mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost, std.sys.Fs } {
-    let dir = asset_dir()
+priv fn set_fonts(mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost, native.SystemHost } {
+    let dir = native.find_place(native.PLACE_ASSETS) ?? "assets"
     let files: [(u8, str); 6] = [
         (REGULAR, "Geist-Regular"), (MEDIUM, "Geist-Medium"), (SEMIBOLD, "Geist-SemiBold"), (BOLD, "Geist-Bold")
         (ICONS, "BloodFinIcons"), (MASK, "BloodFinMask")
@@ -123,11 +120,16 @@ priv fn set_fonts(mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost,
 
 /// Carries out queued effects and starts the downloads the last frame asked for.
 priv fn settle(mut s: State, mut r: ui.app.Runner<ui.app.Main, Msg>, mut desk: Desk, mut g: Gallery, jobs: std.sync.Channel<DecodeJob>)
-    needs { ui.WindowHost, native.PlayerHost, native.HttpHost, native.SecretHost, native.MediaHost, native.DiscoveryHost, std.sys.Fs, std.sys.Random } {
+    needs { ui.WindowHost, native.PlayerHost, native.HttpHost, native.SecretHost, native.MediaHost, native.DiscoveryHost, native.SystemHost, std.sys.Fs, std.sys.Random } {
     let _ = jobs
     if s.new_device.is_empty() { s.new_device = random_id() }
     let handle = r.window_handle(ui.app.MAIN)
     let info = r.window(ui.app.MAIN) ?? ui.WindowInfo {}
+    if !s.picture.is_none() && !s.play.active {
+        let old = s.picture
+        s.picture = ui.ImageId.none()
+        let _ = r.with_window(ui.app.MAIN) { mut window => window.release_image(old) }
+    }
     let effects = std.mem.replace(mut s.out, [])
     for effect in move effects { perform(mut s, mut desk, handle, info, move effect) }
     if desk.player_open { native.PlayerHost.resize(handle, info.w.to_u32(), info.h.to_u32()) }
@@ -150,7 +152,7 @@ priv fn settle(mut s: State, mut r: ui.app.Runner<ui.app.Main, Msg>, mut desk: D
 }
 
 priv fn perform(mut s: State, mut desk: Desk, handle: u64, info: ui.WindowInfo, move effect: Effect)
-    needs { native.PlayerHost, native.HttpHost, native.SecretHost, native.MediaHost, native.DiscoveryHost, std.sys.Fs } {
+    needs { native.PlayerHost, native.HttpHost, native.SecretHost, native.MediaHost, native.DiscoveryHost, native.SystemHost, std.sys.Fs } {
     match move effect {
         .Http { era, tag, method, url, auth, body, timeout_ms } => {
             let headers = "Accept: application/json"
@@ -198,6 +200,7 @@ priv fn perform(mut s: State, mut desk: Desk, handle: u64, info: ui.WindowInfo, 
         }
         .MediaHide => native.MediaHost.hide()
         .Awake { on } => native.PlayerHost.keep_awake(if on { 1 } else { 0 })
+        .FrameAction { action } => native.SystemHost.window(handle, action)
     }
 }
 
@@ -250,6 +253,15 @@ priv fn read_player(mut s: State) -> bool needs { native.PlayerHost } {
         position_ms: f[1], duration_ms: f[2], paused: f[3] != 0, buffering: f[4] != 0
         muted: f[6] != 0, cached_ms: f[7], load: f[8]
     })
+    true
+}
+
+/// Takes the next frame, where the window has to draw the video itself. True when there was one.
+priv fn show_frame(mut s: State, handle: u64) -> bool needs { native.PlayerHost } {
+    if native.PlayerHost.copies() == 0 { return false }
+    let image = native.PlayerHost.present(handle, s.picture.raw)
+    if image == 0 { return false }
+    s.picture = ui.ImageId { raw: image }
     true
 }
 

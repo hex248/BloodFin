@@ -2,10 +2,22 @@
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
-[ -d pkg/ui ] && [ -d .deps/wgpu ] || scripts/setup
+[ -d pkg/ui ] || scripts/setup
+. scripts/env
 mkdir -p build
-# a running copy keeps its own file; writing over it in place would crash it.
-cp --remove-destination .deps/wgpu/lib/libwgpu_native.so build/
 rm -rf build/assets
 cp -r assets build/assets
-BLOOD_CC="$root/scripts/cc" blood build bloodfin.main -o build/bloodfin "$@"
+case $(uname -s) in
+Linux)
+    # a running copy keeps its own file; writing over it in place would crash it.
+    cp --remove-destination .deps/wgpu/lib/libwgpu_native.so build/
+    export BLOOD_CC="$root/scripts/cc"
+    out=build/bloodfin
+    ;;
+Darwin) out=build/bloodfin ;;
+*)
+    cp .deps/win/bin/*.dll build/
+    out=build/bloodfin.exe
+    ;;
+esac
+blood build bloodfin.main -o "$out" "$@"

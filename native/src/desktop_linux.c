@@ -1,19 +1,14 @@
 #include "desktop.h"
+#include "os.h"
 #include "queue.h"
 
 #include <math.h>
 #include <stdio.h>
-#include <arpa/inet.h>
 #include <gio/gio.h>
-#include <ifaddrs.h>
 #include <libsecret/secret.h>
-#include <net/if.h>
-#include <poll.h>
-#include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 #include <unistd.h>
 
 #define APP_ID "dev.bloodfin.BloodFin"
@@ -55,7 +50,7 @@ typedef struct {
 
 static void free_secret(SecretJob *job) {
     if (job->op != SECRET_LOOKUP) atomic_fetch_sub(&g_writes, 1);
-    if (job->token) explicit_bzero(job->token, strlen(job->token));
+    if (job->token) bf_wipe(job->token, strlen(job->token));
     free(job->server);
     free(job->user);
     free(job->token);
@@ -125,6 +120,57 @@ void bf_secret_clear(const uint8_t *server, size_t server_len, const uint8_t *us
 
 void bf_desktop_stop(void) {
     for (int i = 0; i < 100 && atomic_load(&g_writes) > 0; i++) g_usleep(20000);
+}
+
+// keeping the screen on, where the compositor has no protocol for it
+
+static guint32 g_inhibit; // glib thread only
+
+static gboolean run_awake(gpointer awake) {
+    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+    if (!bus) return G_SOURCE_REMOVE;
+    static const char name[] = "org.freedesktop.ScreenSaver", path[] = "/org/freedesktop/ScreenSaver";
+    if (awake && !g_inhibit) {
+        GVariant *reply = g_dbus_connection_call_sync(bus, name, path, name, "Inhibit", g_variant_new("(ss)", APP_ID, "Playing video"),
+                                                      G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 1000, NULL, NULL);
+        if (reply) {
+            g_variant_get(reply, "(u)", &g_inhibit);
+            g_variant_unref(reply);
+        }
+    } else if (!awake && g_inhibit) {
+        g_dbus_connection_call(bus, name, path, name, "UnInhibit", g_variant_new("(u)", g_inhibit), NULL,
+                               G_DBUS_CALL_FLAGS_NONE, 1000, NULL, NULL, NULL);
+        g_inhibit = 0;
+    }
+    g_object_unref(bus);
+    return G_SOURCE_REMOVE;
+}
+
+void bf_desktop_keep_awake(bool awake) { on_glib(run_awake, GINT_TO_POINTER(awake)); }
+
+// the window's frame, from our patch to the toolkit
+
+uint64_t blood_linux_needs_controls(uint64_t handle);
+void     blood_linux_window_action(uint64_t handle, uint32_t action);
+
+uint32_t bf_window_needs_controls(uint64_t host) { return (uint32_t)blood_linux_needs_controls(host); }
+void     bf_window_action(uint64_t host, uint32_t action) { blood_linux_window_action(host, action); }
+
+// places
+
+size_t bf_place(uint32_t which, uint8_t *out, size_t cap) {
+    char path[4096];
+    if (which == BF_PLACE_ASSETS) {
+        ssize_t n = readlink("/proc/self/exe", path, sizeof(path) - 8);
+        char *slash = n > 0 ? memrchr(path, '/', (size_t)n) : NULL;
+        if (!slash) return 0;
+        strcpy(slash + 1, "assets");
+    } else {
+        const char *config = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
+        if (config && *config == '/') snprintf(path, sizeof(path), "%s/bloodfin", config);
+        else snprintf(path, sizeof(path), "%s/.config/bloodfin", home ? home : "");
+    }
+    return bf_copy_out(path, out, cap);
 }
 
 // mpris
@@ -357,69 +403,3 @@ static gboolean run_hide(gpointer data) {
 }
 
 void bf_media_hide(void) { on_glib(run_hide, NULL); }
-
-// discovery
-
-#define DISCOVERY_PORT 7359
-#define DISCOVERY_MS   3000
-#define MAX_REPLIES    64
-
-static atomic_bool g_discovering;
-
-static void ask(int fd, struct in_addr to) {
-    static const char question[] = "Who is JellyfinServer?";
-    struct sockaddr_in addr = { .sin_family = AF_INET, .sin_port = htons(DISCOVERY_PORT), .sin_addr = to };
-    (void)!sendto(fd, question, sizeof(question) - 1, 0, (struct sockaddr *)&addr, sizeof(addr));
-}
-
-static void ask_every_network(int fd) {
-    ask(fd, (struct in_addr){ htonl(INADDR_LOOPBACK) });
-    struct ifaddrs *list = NULL;
-    if (getifaddrs(&list) != 0) return;
-    for (struct ifaddrs *i = list; i; i = i->ifa_next) {
-        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || !(i->ifa_flags & IFF_UP)) continue;
-        if ((i->ifa_flags & IFF_BROADCAST) && i->ifa_broadaddr) ask(fd, ((struct sockaddr_in *)i->ifa_broadaddr)->sin_addr);
-    }
-    freeifaddrs(list);
-}
-
-static int64_t now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-
-static void *discover_main(void *arg) {
-    (void)arg;
-    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-    if (fd >= 0) {
-        int on = 1;
-        setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &on, sizeof(on));
-        ask_every_network(fd);
-        int64_t deadline = now_ms() + DISCOVERY_MS, left;
-        int replies = 0;
-        while (replies < MAX_REPLIES && (left = deadline - now_ms()) > 0) {
-            struct pollfd p = { .fd = fd, .events = POLLIN };
-            if (poll(&p, 1, (int)left) <= 0) continue;
-            char reply[4096];
-            ssize_t n = recv(fd, reply, sizeof(reply), 0);
-            if (n <= 0) continue;
-            replies++;
-            bf_queue_push_copy(BF_EVENT_SERVER, 0, 1, reply, (size_t)n);
-        }
-        close(fd);
-    }
-    atomic_store(&g_discovering, false);
-    bf_queue_push_copy(BF_EVENT_SERVER, 0, 0, NULL, 0);
-    return NULL;
-}
-
-void bf_discover(void) {
-    if (atomic_exchange(&g_discovering, true)) return;
-    pthread_t thread;
-    if (pthread_create(&thread, NULL, discover_main, NULL) == 0) pthread_detach(thread);
-    else {
-        atomic_store(&g_discovering, false);
-        bf_queue_push_copy(BF_EVENT_SERVER, 0, 0, NULL, 0);
-    }
-}

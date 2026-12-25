@@ -1,4 +1,9 @@
 #!/bin/sh
-# clang for blood's native packages, with the project-local wgpu-native.
-wgpu=$(CDPATH= cd -- "$(dirname -- "$0")/../.deps/wgpu" && pwd)
-exec clang -DUI_LINUX_HAS_WGPU=1 -I"$wgpu/include" -L"$wgpu/lib" -Wl,-rpath,'$ORIGIN' "$@"
+# clang for blood's native packages, with the libraries that blood doesn't look for itself.
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+if [ "$(uname -s)" = Darwin ]; then
+    brew=${HOMEBREW_PREFIX:-/opt/homebrew}
+    exec "${BLOODFIN_CLANG:-clang}" -I"$brew/include" -L"$brew/lib" "$@"
+fi
+wgpu=$root/.deps/wgpu
+exec "${BLOODFIN_CLANG:-clang}" -DUI_LINUX_HAS_WGPU=1 -I"$wgpu/include" -L"$wgpu/lib" -Wl,-rpath,'$ORIGIN' "$@"

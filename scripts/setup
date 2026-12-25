@@ -1,37 +1,72 @@
 #!/bin/sh
 # fetches the pinned third-party sources bloodfin builds against. safe to run again.
+# windows runs this in git bash, from a visual studio developer prompt.
 set -eu
 
 blood_version=0.0.22
 blood_sha=ea5e116076cce0174282de8d9c7b2ba24ef6f4e2511085ef8c5291ae9c4f0fcb
 wgpu_version=v29.0.1.1
 wgpu_sha=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
+mpv_windows=mpv-dev-x86_64-20261108-git-55d3feb45c.7z
+mpv_windows_sha=7c147cb7ceaba717414e782ef4398de728f679db6e86daaa8aeb175670cb7994
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 fetch() {
-    curl -fsSL "$1" -o "$2"
-    echo "$3  $2" | sha256sum -c --quiet -
+    curl -fsSL --retry 3 "$1" -o "$2"
+    if command -v sha256sum >/dev/null; then echo "$3  $2" | sha256sum -c --quiet -
+    else echo "$3  $2" | shasum -a 256 -c --quiet -; fi
 }
 
-fetch "https://github.com/gfx-rs/wgpu-native/releases/download/$wgpu_version/wgpu-linux-x86_64-release.zip" "$tmp/wgpu.zip" "$wgpu_sha"
-rm -rf "$root/.deps/wgpu"
-mkdir -p "$root/.deps/wgpu"
-unzip -qo "$tmp/wgpu.zip" -d "$root/.deps/wgpu"
+case $(uname -s) in
+Linux)
+    fetch "https://github.com/gfx-rs/wgpu-native/releases/download/$wgpu_version/wgpu-linux-x86_64-release.zip" "$tmp/wgpu.zip" "$wgpu_sha"
+    rm -rf "$root/.deps/wgpu"
+    mkdir -p "$root/.deps/wgpu"
+    unzip -qo "$tmp/wgpu.zip" -d "$root/.deps/wgpu"
+    ;;
+Darwin)
+    brew install --quiet mpv
+    ;;
+MINGW* | MSYS*)
+    win=$root/.deps/win
+    rm -rf "$win"
+    mkdir -p "$win/lib" "$win/bin"
+    fetch "https://downloads.sourceforge.net/project/mpv-player-windows/libmpv/$mpv_windows" "$tmp/mpv.7z" "$mpv_windows_sha"
+    7z x -y -bso0 -o"$tmp/mpv" "$tmp/mpv.7z"
+    cp -r "$tmp/mpv/include" "$win/"
+    cp "$tmp/mpv/libmpv-2.dll" "$win/bin/"
+    # the archive only has an import library for gcc.
+    { printf 'LIBRARY libmpv-2.dll\nEXPORTS\n'; grep -ohE '\bmpv_[a-z0-9_]+\(' "$win"/include/mpv/*.h | tr -d '(' | sort -u; } > "$win/lib/mpv.def"
+    (cd "$win/lib" && lld-link -lib -def:mpv.def -out:mpv.lib -machine:x64)
+    # libmpv needs the vulkan loader, which a computer without a graphics driver doesn't have.
+    vcpkg=${VCPKG_INSTALLATION_ROOT:-${VCPKG_ROOT:?set it to your vcpkg folder}}
+    "$vcpkg/vcpkg" install --triplet x64-windows 'curl[core,schannel]' vulkan-loader
+    built=$vcpkg/installed/x64-windows
+    cp -r "$built/include/curl" "$win/include/"
+    cp "$built/lib/libcurl.lib" "$win/lib/"
+    cp "$built/bin/libcurl.dll" "$built/bin/vulkan-1.dll" "$win/bin/"
+    ;;
+*)
+    echo "bloodfin builds on linux, macos and windows" >&2
+    exit 1
+    ;;
+esac
 
 # blood's ui package needs a small patch, so it is unpacked here instead of being fetched by blood.
 fetch "https://codeload.github.com/anomalyco/blood/tar.gz/refs/tags/v$blood_version" "$tmp/blood.tar.gz" "$blood_sha"
 mkdir "$tmp/blood"
-tar xzf "$tmp/blood.tar.gz" -C "$tmp/blood" --strip-components=1
+tar xzf "$tmp/blood.tar.gz" -C "$tmp/blood" --strip-components=1 "blood-$blood_version/LICENSE" "blood-$blood_version/pkg"
 rm -rf "$root/pkg"
 mkdir "$root/pkg"
-cp -r "$tmp/blood/pkg/ui" "$tmp/blood/pkg/abi" "$tmp/blood/pkg/image" "$tmp/blood/pkg/verify" "$root/pkg/"
+for package in ui abi image verify; do cp -r "$tmp/blood/pkg/$package" "$root/pkg/"; done
 cp "$tmp/blood/LICENSE" "$root/pkg/LICENSE"
 for patch in "$root"/patches/*.patch; do
     patch -d "$root" -p1 --quiet < "$patch"
 done
 
-blood toolchain install "$blood_version"
+# blood can't fetch its own versions on windows.
+case $(uname -s) in MINGW* | MSYS*) ;; *) blood toolchain install "$blood_version" ;; esac
 echo "ready: run scripts/build"

@@ -1,14 +1,12 @@
 #include "http.h"
+#include "os.h"
 #include "queue.h"
 
 #include <curl/curl.h>
-#include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
-#include <time.h>
 
 #define MAX_BODY       (64u * 1024u * 1024u)
 #define MAX_PER_HOST   8L
@@ -25,20 +23,14 @@ typedef struct Request {
     bool               writes;
 } Request;
 
-static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
+static BfMutex         g_mu = BF_MUTEX_INIT;
 static Request        *g_pending;
 static CURLM          *g_multi;
-static pthread_t       g_thread;
+static BfThread        g_thread;
 static uint32_t        g_next_id;
 static atomic_bool     g_stopping;
 static atomic_llong    g_deadline_ms;
 static int             g_writes; // unfinished requests that change something; owned by the worker
-
-static long long now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
 
 static size_t on_body(char *data, size_t size, size_t count, void *user) {
     Request *r = user;
@@ -51,7 +43,7 @@ static size_t on_body(char *data, size_t size, size_t count, void *user) {
         if (!grown) return 0;
         if (r->body) {
             memcpy(grown, r->body, r->len);
-            explicit_bzero(r->body, r->len);
+            bf_wipe(r->body, r->len);
             free(r->body);
         }
         r->body = grown;
@@ -66,7 +58,7 @@ static void free_request(Request *r) {
     if (r->easy) curl_easy_cleanup(r->easy);
     curl_slist_free_all(r->headers);
     // an answer can hold an access token.
-    if (r->body) explicit_bzero(r->body, r->len);
+    if (r->body) bf_wipe(r->body, r->len);
     free(r->body);
     free(r);
 }
@@ -91,10 +83,10 @@ static void finish(Request *r, CURLcode code) {
 }
 
 static void add_pending(void) {
-    pthread_mutex_lock(&g_mu);
+    bf_lock(&g_mu);
     Request *list = g_pending;
     g_pending = NULL;
-    pthread_mutex_unlock(&g_mu);
+    bf_unlock(&g_mu);
     // the list is newest first.
     Request *ordered = NULL;
     while (list) {
@@ -112,7 +104,7 @@ static void add_pending(void) {
     }
 }
 
-static void *worker(void *arg) {
+static BF_THREAD worker(void *arg) {
     (void)arg;
     for (;;) {
         // read first, so a request queued just before stopping is still picked up.
@@ -132,9 +124,9 @@ static void *worker(void *arg) {
         }
         int wait = 60000;
         if (stopping) {
-            long long rest = atomic_load(&g_deadline_ms) - now_ms();
+            long long rest = atomic_load(&g_deadline_ms) - bf_now_ms();
             // nobody is left to read an answer, but reports still have to arrive.
-            if (!g_writes || rest <= 0) return NULL;
+            if (!g_writes || rest <= 0) return BF_THREAD_END;
             wait = (int)rest;
         }
         curl_multi_poll(g_multi, NULL, 0, wait, NULL);
@@ -147,7 +139,7 @@ static bool start_worker(void) {
     g_multi = curl_multi_init();
     if (!g_multi) return false;
     curl_multi_setopt(g_multi, CURLMOPT_MAX_HOST_CONNECTIONS, MAX_PER_HOST);
-    if (pthread_create(&g_thread, NULL, worker, NULL) != 0) {
+    if (!bf_thread_start(&g_thread, worker, NULL)) {
         curl_multi_cleanup(g_multi);
         g_multi = NULL;
         return false;
@@ -207,12 +199,12 @@ uint32_t bf_http_start(const uint8_t *method, size_t method_len, const uint8_t *
     free(method_text);
     free(url_text);
 
-    pthread_mutex_lock(&g_mu);
+    bf_lock(&g_mu);
     if (++g_next_id == 0) g_next_id = 1;
     uint32_t id = r->id = g_next_id;
     r->next = g_pending;
     g_pending = r;
-    pthread_mutex_unlock(&g_mu);
+    bf_unlock(&g_mu);
     curl_multi_wakeup(g_multi);
     return id;
 fail:
@@ -224,9 +216,9 @@ fail:
 
 void bf_http_stop(uint32_t wait_ms) {
     if (!g_multi) return;
-    atomic_store(&g_deadline_ms, now_ms() + wait_ms);
+    atomic_store(&g_deadline_ms, bf_now_ms() + wait_ms);
     atomic_store(&g_stopping, true);
     curl_multi_wakeup(g_multi);
     // the process is about to exit, so requests past the deadline are left to it.
-    pthread_join(g_thread, NULL);
+    bf_thread_join(g_thread);
 }

@@ -84,12 +84,6 @@ pub fn Saved.remove_user(mut s: Saved, server_id: str, user_id: str) {
 
 priv const FILE: str = "accounts.json"
 
-/// `$XDG_CONFIG_HOME/bloodfin`, or its usual place under home.
-pub fn config_dir() -> str needs { std.sys.Env } {
-    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(dir) && dir.starts_with("/") { return std.path.join(dir, "bloodfin") }
-    std.path.join(std.sys.Env.var("HOME") ?? "/", ".config/bloodfin")
-}
-
 /// `.None` when the file exists but can't be used, so the caller can avoid overwriting it.
 pub fn load_saved(dir: str) -> Option<Saved> needs { std.sys.Fs } {
     let path = std.path.join(dir, FILE)

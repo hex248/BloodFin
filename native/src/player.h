@@ -1,4 +1,4 @@
-// libmpv playback on a wayland subsurface below the ui's own surface.
+// libmpv playback below the window's own drawing.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -20,7 +20,7 @@ enum {
 enum { BF_STATUS_IDLE, BF_STATUS_LOADING, BF_STATUS_PLAYING, BF_STATUS_ENDED, BF_STATUS_FAILED };
 
 // one player at a time. answers 0 on success, or a BF_OPEN_* reason.
-enum { BF_OPEN_OK, BF_OPEN_NOT_WAYLAND, BF_OPEN_GRAPHICS, BF_OPEN_MPV, BF_OPEN_BUSY };
+enum { BF_OPEN_OK, BF_OPEN_GRAPHICS, BF_OPEN_MPV, BF_OPEN_BUSY };
 uint32_t bf_player_open(uint64_t host, uint32_t w_pt, uint32_t h_pt);
 void     bf_player_close(void);
 void     bf_player_resize(uint64_t host, uint32_t w_pt, uint32_t h_pt);
@@ -28,6 +28,11 @@ void     bf_player_resize(uint64_t host, uint32_t w_pt, uint32_t h_pt);
 void     bf_player_keep_awake(uint32_t awake);
 // hides the mouse pointer while it is over the window.
 void     bf_player_hide_cursor(uint64_t host, uint32_t hidden);
+// 1 when the window has to draw the video itself, as an image it gets from bf_player_present.
+uint32_t bf_player_copies(void);
+// puts the newest frame in the window's image `image`, or in a new one for 0. answers the image, or
+// 0 when there is no new frame.
+uint32_t bf_player_present(uint64_t host, uint32_t image);
 // readable when bf_player_state has something new. the same descriptor for the whole process.
 int32_t  bf_player_fd(void);
 void     bf_player_state(int64_t *out, size_t len);

@@ -1,10 +1,8 @@
 #include "queue.h"
+#include "os.h"
 
-#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/eventfd.h>
-#include <unistd.h>
 
 typedef struct Event {
     struct Event *next;
@@ -14,23 +12,13 @@ typedef struct Event {
     uint32_t      kind, id;
 } Event;
 
-static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_once_t  g_once = PTHREAD_ONCE_INIT;
-static int             g_fd = -1;
-static Event          *g_first, *g_last;
-static Event          *g_current; // ui thread only
+static BfMutex g_mu = BF_MUTEX_INIT;
+static Event  *g_first, *g_last;
+static Event  *g_current; // ui thread only
 
-static void open_fd(void) { g_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC); }
+int32_t bf_queue_fd(void) { return bf_signal_fd(BF_SIGNAL_QUEUE); }
 
-int32_t bf_queue_fd(void) {
-    pthread_once(&g_once, open_fd);
-    return g_fd;
-}
-
-void bf_queue_wake(void) {
-    uint64_t one = 1;
-    (void)!write(bf_queue_fd(), &one, sizeof(one));
-}
+void bf_queue_wake(void) { bf_signal_raise(BF_SIGNAL_QUEUE); }
 
 void bf_queue_push(uint32_t kind, uint32_t id, int64_t status, uint8_t *data, size_t head, size_t body) {
     Event *event = malloc(sizeof(*event));
@@ -39,11 +27,11 @@ void bf_queue_push(uint32_t kind, uint32_t id, int64_t status, uint8_t *data, si
         return;
     }
     *event = (Event){ .data = data, .head = head, .body = body, .status = status, .kind = kind, .id = id };
-    pthread_mutex_lock(&g_mu);
+    bf_lock(&g_mu);
     if (g_last) g_last->next = event;
     else g_first = event;
     g_last = event;
-    pthread_mutex_unlock(&g_mu);
+    bf_unlock(&g_mu);
     bf_queue_wake();
 }
 
@@ -57,7 +45,7 @@ void bf_queue_push_copy(uint32_t kind, uint32_t id, int64_t status, const void *
 static void drop_current(void) {
     if (!g_current) return;
     // payloads can hold access tokens.
-    if (g_current->data) explicit_bzero(g_current->data, g_current->head + g_current->body);
+    if (g_current->data) bf_wipe(g_current->data, g_current->head + g_current->body);
     free(g_current->data);
     free(g_current);
     g_current = NULL;
@@ -66,16 +54,14 @@ static void drop_current(void) {
 uint32_t bf_queue_next(int64_t *out, size_t len) {
     drop_current();
     if (len < BF_EVENT_FIELDS) return 0;
-    pthread_mutex_lock(&g_mu);
-    if (!g_first) {
-        uint64_t drained;
-        (void)!read(bf_queue_fd(), &drained, sizeof(drained));
-    } else {
+    bf_lock(&g_mu);
+    if (!g_first) bf_signal_clear(BF_SIGNAL_QUEUE);
+    else {
         g_current = g_first;
         g_first = g_first->next;
         if (!g_first) g_last = NULL;
     }
-    pthread_mutex_unlock(&g_mu);
+    bf_unlock(&g_mu);
     if (!g_current) return 0;
     out[BF_EVENT_KIND] = g_current->kind;
     out[BF_EVENT_ID] = g_current->id;
@@ -100,4 +86,11 @@ char *bf_dup(const uint8_t *text, size_t len) {
     if (len) memcpy(out, text, len);
     out[len] = 0;
     return out;
+}
+
+size_t bf_copy_out(const char *text, uint8_t *out, size_t cap) {
+    size_t len = strlen(text);
+    if (len > cap) return 0;
+    memcpy(out, text, len);
+    return len;
 }
