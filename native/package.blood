@@ -1,0 +1,17 @@
+/// `native`: the C libraries BloodFin drives, each behind one small service.
+Package {
+    name: "native"
+    deps: [Dep { name: "ui", allow_ffi: true }]
+    ffi: .Some { value: Ffi {
+        symbols: ["bf_*"]
+        linux: Link {
+            c_sources: ["src/queue.c", "src/http.c", "src/desktop.c", "src/player.c", "src/protocols/idle-inhibit-unstable-v1.c"]
+            include_dirs: ["src"]
+            c_flags: [
+                "-std=gnu23", "-D_GNU_SOURCE", "-Wall", "-Wextra", "-I/usr/include/libsecret-1", "-I/usr/include/gio-unix-2.0",
+                "-I/usr/include/glib-2.0", "-I/usr/lib/glib-2.0/include",
+            ]
+            libs: ["mpv", "EGL", "wayland-egl", "wayland-client", "curl", "secret-1", "gio-2.0", "gobject-2.0", "glib-2.0"]
+        }
+    } }
+}

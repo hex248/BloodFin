@@ -1,0 +1,16 @@
+namespace native
+
+/// libmpv on a surface below the window. One player at a time, owned by the UI thread.
+pub extern service PlayerHost {
+    fn open(host: u64, w_pt: u32, h_pt: u32) -> u32 = "bf_player_open"
+    fn close() -> () = "bf_player_close"
+    fn resize(host: u64, w_pt: u32, h_pt: u32) -> () = "bf_player_resize"
+    fn hide_cursor(host: u64, hidden: u32) -> () = "bf_player_hide_cursor"
+    fn keep_awake(awake: u32) -> () = "bf_player_keep_awake"
+    fn fd() -> i32 = "bf_player_fd"
+    fn state(mut out: [i64]) -> () = "bf_player_state"
+    fn load(url: [u8], auth: [u8], title: [u8], start_ms: u64) -> u32 = "bf_player_load"
+    fn command(words: [u8]) -> u32 = "bf_player_command"
+    fn set(name: [u8], value: [u8]) -> u32 = "bf_player_set"
+    fn get(name: [u8], mut out: [u8]) -> u64 = "bf_player_get"
+}
