@@ -15,7 +15,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 fetch() {
-    curl -fsSL --retry 3 "$1" -o "$2"
+    curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 --speed-limit 1000 --speed-time 30 "$1" -o "$2"
     if command -v sha256sum >/dev/null; then echo "$3  $2" | sha256sum -c --quiet -
     else echo "$3  $2" | shasum -a 256 -c --quiet -; fi
 }
@@ -32,24 +32,29 @@ Darwin)
     ;;
 MINGW* | MSYS*)
     win=$root/.deps/win
-    rm -rf "$win"
-    mkdir -p "$win/lib" "$win/bin"
-    fetch "https://downloads.sourceforge.net/project/mpv-player-windows/libmpv/$mpv_windows" "$tmp/mpv.7z" "$mpv_windows_sha"
-    7z x -y -bso0 -o"$tmp/mpv" "$tmp/mpv.7z"
-    cp -r "$tmp/mpv/include" "$win/"
-    cp "$tmp/mpv/libmpv-2.dll" "$win/bin/"
-    # the archive only has an import library for gcc.
-    { printf 'LIBRARY libmpv-2.dll\nEXPORTS\n'; grep -ohE '\bmpv_[a-z0-9_]+\(' "$win"/include/mpv/*.h | tr -d '(' | sort -u; } > "$win/lib/mpv.def"
-    (cd "$win/lib" && lld-link -lib -def:mpv.def -out:mpv.lib -machine:x64)
-    # libmpv needs the vulkan loader, which a computer without a graphics driver doesn't have.
-    vcpkg=${VCPKG_INSTALLATION_ROOT:-${VCPKG_ROOT:?set it to your vcpkg folder}}
-    "$vcpkg/vcpkg" install --triplet x64-windows 'curl[core,ssl]' vulkan-loader
-    built=$vcpkg/installed/x64-windows
-    cp -r "$built/include/curl" "$win/include/"
-    cp "$built/lib/libcurl.lib" "$win/lib/"
-    cp "$built/bin/libcurl.dll" "$built/bin/libz.dll" "$built/bin/vulkan-1.dll" "$win/bin/"
-    # not every computer has microsoft's c runtime installed.
-    cp "$(cygpath -u "${VCToolsRedistDir:?run this from a visual studio developer prompt}")"x64/Microsoft.VC*.CRT/vcruntime140.dll "$win/bin/"
+    if [ "$(cat "$win/version" 2>/dev/null)" != "$mpv_windows" ]; then
+        rm -rf "$win"
+        mkdir -p "$win/lib" "$win/bin"
+        fetch "https://downloads.sourceforge.net/project/mpv-player-windows/libmpv/$mpv_windows" "$tmp/mpv.7z" "$mpv_windows_sha"
+        7z x -y -bso0 -o"$tmp/mpv" "$tmp/mpv.7z"
+        cp -r "$tmp/mpv/include" "$win/"
+        cp "$tmp/mpv/libmpv-2.dll" "$win/bin/"
+        # the archive only has an import library for gcc.
+        { printf 'LIBRARY libmpv-2.dll\nEXPORTS\n'; grep -ohE '\bmpv_[a-z0-9_]+\(' "$win"/include/mpv/*.h | tr -d '(' | sort -u; } > "$win/lib/mpv.def"
+        (cd "$win/lib" && lld-link -lib -def:mpv.def -out:mpv.lib -machine:x64)
+        # libmpv needs the vulkan loader, which a computer without a graphics driver doesn't have.
+        vcpkg=${VCPKG_INSTALLATION_ROOT:-${VCPKG_ROOT:?set it to your vcpkg folder}}
+        "$vcpkg/vcpkg" install --triplet x64-windows 'curl[core,ssl]' vulkan-loader
+        built=$vcpkg/installed/x64-windows
+        cp -r "$built/include/curl" "$win/include/"
+        cp "$built/lib/libcurl.lib" "$win/lib/"
+        cp "$built/bin/libcurl.dll" "$built/bin/libz.dll" "$built/bin/vulkan-1.dll" "$win/bin/"
+        mkdir "$win/licenses"
+        for package in curl zlib vulkan-loader; do cp "$built/share/$package/copyright" "$win/licenses/$package.txt"; done
+        # not every computer has microsoft's c runtime installed.
+        cp "$(cygpath -u "${VCToolsRedistDir:?run this from a visual studio developer prompt}")"x64/Microsoft.VC*.CRT/vcruntime140.dll "$win/bin/"
+        echo "$mpv_windows" > "$win/version"
+    fi
     ;;
 *)
     echo "bloodfin builds on linux, macos and windows" >&2

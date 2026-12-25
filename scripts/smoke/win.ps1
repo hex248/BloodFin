@@ -21,7 +21,7 @@ Keys '{TAB}' 1; Keys '{ENTER}' 8; Shot 4-playing
 Start-Sleep 5; Keys '{TAB}' 1; Shot 5-controls
 Keys 'f' 4; Shot 6-fullscreen
 Keys 'f' 3; Keys '{ESC}' 3; Shot 7-back
-if ($p.HasExited) { "exited early with $($p.ExitCode)" } else { "still running"; $p.CloseMainWindow() | Out-Null; if (!$p.WaitForExit(5000)) { "did not close"; $p.Kill() } else { "closed with $($p.ExitCode)" } }
+if ($p.HasExited) { Get-Content "$Out/app.log"; "crashed with $($p.ExitCode)"; exit 1 } else { "still running"; $p.CloseMainWindow() | Out-Null; if (!$p.WaitForExit(5000)) { "did not close"; $p.Kill() } else { "closed with $($p.ExitCode)" } }
 $p = Start-Process $App -PassThru
 Start-Sleep 8; Shot 8-signed-in-again
 $p.Kill()

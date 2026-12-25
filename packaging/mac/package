@@ -31,11 +31,17 @@ iconutil -c icns "$icons" -o "$app/Contents/Resources/BloodFin.icns"
 command -v dylibbundler >/dev/null || brew install --quiet dylibbundler
 dylibbundler -of -b -x "$app/Contents/MacOS/bloodfin" -d "$app/Contents/Frameworks" -p @executable_path/../Frameworks/ \
     -s /opt/homebrew/lib > /dev/null
+# it adds the same search path several times, which macos rejects, and nothing uses it.
+find "$app/Contents/MacOS" "$app/Contents/Frameworks" -type f | while read -r file; do
+    otool -l "$file" | awk '/LC_RPATH/ { getline; getline; print $2 }' | while read -r path; do
+        install_name_tool -delete_rpath "$path" "$file" 2>/dev/null || true
+    done
+done
 # macs refuse to run arm64 programs without a signature, even one that names nobody.
 find "$app/Contents/Frameworks" -type f -exec codesign --force -s - {} +
 codesign --force -s - "$app"
 codesign --verify --deep --strict "$app"
-if find "$app/Contents" -type f \( -name '*.dylib' -o -name bloodfin \) -exec otool -L {} + | grep -E '^\s+(/opt/homebrew|/usr/local)'; then
+if find "$app/Contents" -type f \( -name '*.dylib' -o -name bloodfin \) -exec otool -L {} + | grep -E '^[[:space:]]+(/opt/homebrew|/usr/local|@rpath|@loader_path)'; then
     echo "still needs homebrew's libraries" >&2
     exit 1
 fi

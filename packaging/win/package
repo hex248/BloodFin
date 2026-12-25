@@ -14,8 +14,7 @@ cp .deps/win/bin/*.dll "$tree/"
 cp assets/fonts/*.ttf "$tree/assets/fonts/"
 cp assets/fonts/*.txt "$tree/licenses/"
 cp pkg/LICENSE "$tree/licenses/Blood.txt"
-vcpkg=${VCPKG_INSTALLATION_ROOT:-$VCPKG_ROOT}
-for package in curl zlib vulkan-loader; do cp "$vcpkg/installed/x64-windows/share/$package/copyright" "$tree/licenses/$package.txt"; done
+cp .deps/win/licenses/*.txt "$tree/licenses/"
 
 tools=$(mktemp -d)
 curl -fsSL https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe -o "$tools/rcedit.exe"
