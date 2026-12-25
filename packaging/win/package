@@ -4,7 +4,6 @@ set -euo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$root"
 version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"/\1/p' app/api.blood)
-id=dev.bloodfin.BloodFin
 name=BloodFin-$version-windows-x86_64
 tree=dist/BloodFin
 rm -rf "$tree"
@@ -18,8 +17,7 @@ cp .deps/win/licenses/*.txt "$tree/licenses/"
 
 tools=$(mktemp -d)
 curl -fsSL https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe -o "$tools/rcedit.exe"
-magick packaging/arch/$id-{256,128,64,48,32}.png \( packaging/arch/$id-32.png -resize 16x16 \) dist/bloodfin.ico
-"$tools/rcedit.exe" "$tree/BloodFin.exe" --set-icon dist/bloodfin.ico --set-file-version "$version" --set-product-version "$version" \
+"$tools/rcedit.exe" "$tree/BloodFin.exe" --set-icon packaging/win/bloodfin.ico --set-file-version "$version" --set-product-version "$version" \
     --set-version-string ProductName BloodFin --set-version-string FileDescription BloodFin
 # without this, windows opens a console beside the window.
 editbin -nologo -subsystem:windows "$tree/BloodFin.exe"

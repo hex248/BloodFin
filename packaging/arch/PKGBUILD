@@ -14,7 +14,7 @@ conflicts=(bloodfin)
 options=(!strip !debug)
 source=("$url/releases/download/v$pkgver/bloodfin_${pkgver}_amd64.deb")
 noextract=("bloodfin_${pkgver}_amd64.deb")
-sha256sums=('SKIP')
+sha256sums=('0f74ad1d2ee2ab488c04900d235c64559541416303e07c95b735da852ac3056a')
 
 package() {
     bsdtar -xOf "bloodfin_${pkgver}_amd64.deb" data.tar.xz | bsdtar -xJf - -C "$pkgdir"

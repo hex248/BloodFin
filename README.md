@@ -4,21 +4,19 @@
 
 A native Jellyfin client for Linux, macOS and Windows, written in [Blood](https://github.com/anomalyco/blood). It plays films and TV shows, and keeps several servers and users signed in at once.
 
-## Install
+While this repository is private, the downloads and `git clone` below need a GitHub account that can see it.
 
-Everything is on the [releases page](https://github.com/hex248/BloodFin/releases).
+## Install on Linux
 
-| System                                                  | File                 | State                                |
-| ------------------------------------------------------- | -------------------- | ------------------------------------ |
-| Arch                                                    | `.pkg.tar.zst`       | In daily use on Hyprland with NVIDIA |
-| Debian 12+, Ubuntu 24.04+ and their relatives           | `.deb`               | Beta                                 |
-| Any other x86_64 Linux with glibc 2.35 or newer         | `.AppImage`          | Beta                                 |
-| macOS 15+ on Apple silicon                              | `.dmg`               | Beta                                 |
-| Windows 10 and 11, x86_64                               | `-setup.exe`, `.zip` | Beta                                 |
+Packages for x86_64 are on the [releases page](https://github.com/hex248/BloodFin/releases).
 
-Beta means it was built and played a film on an automated machine, and hasn't been used much by a person. Linux needs a graphics card with Vulkan; Wayland and X11 both work, with less work for the processor on Wayland.
+| System                                          | File           | State                                |
+| ----------------------------------------------- | -------------- | ------------------------------------ |
+| Arch                                            | `.pkg.tar.zst` | In daily use on Hyprland with NVIDIA |
+| Debian 12+, Ubuntu 24.04+ and their relatives   | `.deb`         | Beta                                 |
+| Any other Linux with glibc 2.35 or newer        | `.AppImage`    | Beta                                 |
 
-### Linux
+Beta means it was built and played a film on an automated machine, and hasn't been used much by a person. It needs a graphics card with Vulkan. Wayland and X11 both work, with less work for the processor on Wayland.
 
 ```sh
 sudo pacman -U bloodfin-bin-*.pkg.tar.zst           # arch
@@ -26,28 +24,81 @@ sudo apt install ./bloodfin_*_amd64.deb             # debian, ubuntu
 chmod +x BloodFin-*.AppImage && ./BloodFin-*.AppImage
 ```
 
-### macOS
+## Install on macOS
 
-Open the `.dmg` and drag BloodFin to Applications. It isn't signed with an Apple certificate, so the first launch is blocked. Open System Settings, then Privacy & Security, scroll down and choose Open Anyway. Allow it to find devices on your network, or it can't reach a server at home.
+There is no download for macOS: you build the app on your own Mac. It needs an Apple silicon Mac with macOS 15 or newer, and is in beta.
 
-### Windows
+1. Install Apple's command line tools with `xcode-select --install`, and [Homebrew](https://brew.sh).
+2. Install Blood, then open a new terminal:
 
-Run the installer, or unpack the `.zip` and run `BloodFin.exe`. It isn't signed, so SmartScreen may stop it: choose More info, then Run anyway.
+   ```sh
+   curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.sh
+   sh install.sh --version 0.0.22
+   echo 'export PATH="$HOME/.blood/bin:$PATH"' >> ~/.zprofile
+   ```
 
-## Build and run
+3. Build BloodFin and copy it to Applications:
 
-Install [Blood](https://github.com/anomalyco/blood), then the libraries.
+   ```sh
+   git clone https://github.com/hex248/BloodFin
+   cd BloodFin
+   scripts/setup && scripts/build && packaging/mac/package
+   cp -R dist/BloodFin.app /Applications/
+   ```
 
-On Arch:
+The first build also gets mpv from Homebrew. Its libraries are copied into the app, so the app keeps working if you remove mpv later.
+
+When macOS asks, allow BloodFin to find devices on your network, or it can't reach a server at home.
+
+## Install on Windows
+
+There is no download for Windows: you build the installer on your own PC. It needs 64-bit Windows 10 or 11, a processor with AVX2 (most since 2013) and several gigabytes of space for the build tools, and is in beta.
+
+1. In PowerShell, install the build tools. Windows asks for permission a few times:
+
+   ```powershell
+   winget install --id Git.Git
+   winget install --id LLVM.LLVM
+   winget install --id 7zip.7zip
+   winget install --id JRSoftware.InnoSetup --scope machine
+   winget install --id Microsoft.VisualStudio.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+   ```
+
+2. In a new PowerShell window, install Blood and vcpkg:
+
+   ```powershell
+   cd $HOME
+   Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.ps1 -OutFile install-blood.ps1
+   powershell -ExecutionPolicy Bypass -File install-blood.ps1 -Version 0.0.22
+   git clone https://github.com/microsoft/vcpkg
+   .\vcpkg\bootstrap-vcpkg.bat
+   ```
+
+3. From the Start menu, open **x64 Native Tools Command Prompt for VS** and build the installer:
+
+   ```bat
+   cd /d %USERPROFILE%
+   git clone -c core.autocrlf=false https://github.com/hex248/BloodFin
+   cd BloodFin
+   set VCPKG_INSTALLATION_ROOT=%USERPROFILE%\vcpkg
+   set PATH=C:\Program Files\LLVM\bin;C:\Program Files\7-Zip;%PATH%
+   "C:\Program Files\Git\bin\bash.exe" -c "scripts/setup && scripts/build && packaging/win/package"
+   ```
+
+4. Run the `-setup.exe` it made in `dist`. It installs for you only, and adds BloodFin to the Start menu.
+
+## Update on macOS or Windows
+
+Close BloodFin and run `git pull` in the `BloodFin` folder. Then repeat step 3 without the `git clone` line, and on Windows step 4 as well. On macOS, delete the old app from Applications before copying the new one. macOS may ask whether the new build can use your saved sign-ins.
+
+## Build and run on Linux
+
+Install [Blood](https://github.com/anomalyco/blood), then the libraries. On Arch:
 
 ```sh
 sudo pacman -S --needed clang lld curl unzip patch mpv libsecret glib2 wayland \
     libglvnd libxkbcommon libxcb harfbuzz fontconfig freetype2
 ```
-
-On macOS, install the Xcode command line tools and [Homebrew](https://brew.sh); the first build gets mpv from there.
-
-On Windows, install Visual Studio Build Tools with the C++ workload, LLVM, 7-Zip, Git and vcpkg, and set `VCPKG_ROOT`. Use Git Bash started from a Visual Studio x64 developer prompt.
 
 Then, from this folder:
 
@@ -62,16 +113,14 @@ To move the program elsewhere, take the whole `build` folder: it needs the files
 
 Sign-ins are stored in the macOS keychain, the Windows Credential Manager, or the Linux keyring, where a service such as gnome-keyring has to be running. Without one, you sign in again at each launch.
 
-To make the packages, in `dist/`:
+To make the Linux packages, in `dist/`, with Docker:
 
 ```sh
-packaging/linux/build deb        # needs docker, as does appimage
+packaging/linux/build deb
 packaging/linux/build appimage
-packaging/mac/package            # after scripts/build, on a mac
-packaging/win/package            # after scripts/build, on windows
 ```
 
-The Build workflow does all of this on GitHub, and plays a film with the macOS and Windows packages.
+The Build workflow makes the packages for every system on GitHub, and plays a film with the macOS and Windows ones.
 
 ## Keys
 

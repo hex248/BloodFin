@@ -20,3 +20,6 @@ for size in 512 256 128 64 48 32; do
     magick "$tmp/$cut-square.png" -resize "${size}x$size" -strip \
         -set Copyright "Based on the Jellyfin logo by the Jellyfin project, CC BY-SA 4.0" "$here/../arch/$name-$size.png"
 done
+
+magick "$here/../arch/$name"-256.png "$here/../arch/$name"-128.png "$here/../arch/$name"-64.png "$here/../arch/$name"-48.png \
+    "$here/../arch/$name"-32.png \( "$here/../arch/$name"-32.png -resize 16x16 \) "$here/../win/bloodfin.ico"

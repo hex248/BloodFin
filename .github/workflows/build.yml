@@ -8,8 +8,6 @@ on:
       macos: { type: boolean, default: true, description: Build for macOS }
       windows: { type: boolean, default: true, description: Build for Windows }
       smoke: { type: boolean, default: true, description: Play a film and take pictures }
-  push:
-    branches: [cross-platform]
 
 permissions:
   contents: read
@@ -23,7 +21,7 @@ env:
 
 jobs:
   linux:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[linux]') || inputs.linux
+    if: inputs.linux
     strategy: { matrix: { format: [deb, appimage] } }
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -34,7 +32,7 @@ jobs:
         with: { name: "linux-${{ matrix.format }}", path: dist/ }
 
   windows:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[win]') || inputs.windows
+    if: inputs.windows
     runs-on: windows-2025
     timeout-minutes: 40
     defaults: { run: { shell: bash } }
@@ -74,7 +72,7 @@ jobs:
       - run: packaging/win/package
       - name: Smoke test
         timeout-minutes: 12
-        if: github.event_name == 'push' || inputs.smoke
+        if: inputs.smoke
         run: |
           scripts/smoke/server "$RUNNER_TEMP/server"
           # the installed program, away from everything the build left behind.
@@ -85,10 +83,10 @@ jobs:
           powershell -File scripts/smoke/win.ps1 "$app" "$(cygpath -w "$PWD/smoke/https")" https://demo.jellyfin.org/stable demo ""
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: windows, path: "smoke/\ndist/*.*\n!dist/*.app\n!dist/*.ico" }
+        with: { name: windows, path: "smoke/\ndist/*.*\n!dist/*.app" }
 
   macos:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[mac]') || inputs.macos
+    if: inputs.macos
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -111,7 +109,7 @@ jobs:
       - run: packaging/mac/package
       - name: Smoke test
         timeout-minutes: 12
-        if: github.event_name == 'push' || inputs.smoke
+        if: inputs.smoke
         run: |
           scripts/smoke/server "$RUNNER_TEMP/server"
           # without homebrew's libraries, as on anyone else's mac.
@@ -120,4 +118,4 @@ jobs:
           scripts/smoke/mac dist/BloodFin.app/Contents/MacOS/bloodfin smoke/https https://demo.jellyfin.org/stable demo ""
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: macos, path: "smoke/\ndist/*.*\n!dist/*.app\n!dist/*.ico" }
+        with: { name: macos, path: "smoke/\ndist/*.*\n!dist/*.app" }
