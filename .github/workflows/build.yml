@@ -52,7 +52,8 @@ jobs:
       - name: Test
         run: |
           # blood runs tests without our PATH, so their dlls have to be somewhere windows always looks.
-          cp .deps/win/bin/*.dll /c/Windows/System32/
+          cp .deps/win/bin/{libmpv-2,libcurl,libz}.dll /c/Windows/System32/
+          cp -n .deps/win/bin/vulkan-1.dll /c/Windows/System32/ || true
           . scripts/env && blood test app
           rm /c/Windows/System32/{libmpv-2,libcurl,libz}.dll
       - name: Smoke test
