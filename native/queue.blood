@@ -1,0 +1,39 @@
+namespace native
+
+pub const EVENT_HTTP: i64 = 1
+pub const EVENT_SECRET: i64 = 2
+pub const EVENT_SERVER: i64 = 3
+pub const EVENT_MEDIA: i64 = 4
+
+/// Results from the native worker threads.
+pub shareable extern service QueueHost {
+    fn fd() -> i32 = "bf_queue_fd"
+    fn wake() -> () = "bf_queue_wake"
+    fn next(mut out: [i64]) -> u32 = "bf_queue_next"
+    fn read(mut head: [u8], mut body: [u8]) -> () = "bf_queue_read"
+}
+
+/// One finished piece of native work. `context` is the final URL of an HTTP request.
+pub struct Event {
+    pub kind: i64
+    pub id: u32
+    pub status: i64
+    pub context: str
+    pub body: Vec<u8>
+}
+
+/// Takes the oldest event, `.None` when the queue is empty.
+pub fn next_event() -> Option<native.Event> needs { native.QueueHost } {
+    let meta: [i64; 5] = [0; 5]
+    if native.QueueHost.next(mut meta) == 0 { return .None }
+    let head: Vec<u8> = Vec.filled(meta[3].to_u64(), 0)
+    let body: Vec<u8> = Vec.filled(meta[4].to_u64(), 0)
+    native.QueueHost.read(mut head, mut body)
+    .Some(native.Event {
+        kind: meta[0]
+        id: meta[1].to_u32()
+        status: meta[2]
+        context: std.bytes.to_str(head) ?? ""
+        body: move body
+    })
+}

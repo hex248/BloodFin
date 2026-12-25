@@ -1,0 +1,40 @@
+namespace native
+
+/// HTTP and HTTPS through libcurl.
+pub extern service HttpHost {
+    fn start(method: [u8], url: [u8], headers: [u8], body: [u8], timeout_ms: u32) -> u32 = "bf_http_start"
+    fn stop(wait_ms: u32) -> () = "bf_http_stop"
+}
+
+/// Access tokens in the system keyring.
+pub extern service SecretHost {
+    fn lookup(id: u32, server: [u8], user: [u8]) -> () = "bf_secret_lookup"
+    fn store(id: u32, server: [u8], user: [u8], token: [u8]) -> () = "bf_secret_store"
+    fn clear(server: [u8], user: [u8]) -> () = "bf_secret_clear"
+    fn finish() -> () = "bf_desktop_stop"
+}
+
+pub const MEDIA_PLAY_PAUSE: u32 = 1
+pub const MEDIA_PLAY: u32 = 2
+pub const MEDIA_PAUSE: u32 = 3
+pub const MEDIA_STOP: u32 = 4
+pub const MEDIA_NEXT: u32 = 5
+pub const MEDIA_PREVIOUS: u32 = 6
+pub const MEDIA_SEEK_BY: u32 = 7
+pub const MEDIA_SEEK_TO: u32 = 8
+pub const MEDIA_VOLUME: u32 = 9
+
+pub const MEDIA_CAN_NEXT: u32 = 1
+pub const MEDIA_CAN_PREVIOUS: u32 = 2
+
+/// Media keys and desktop playback controls over MPRIS.
+pub extern service MediaHost {
+    fn show(title: [u8], subtitle: [u8], art_url: [u8], duration_ms: u64, flags: u32) -> () = "bf_media_show"
+    fn progress(playing: u32, position_ms: u64, volume: u32, seeked: u32) -> () = "bf_media_progress"
+    fn hide() -> () = "bf_media_hide"
+}
+
+/// Jellyfin servers on the local network.
+pub extern service DiscoveryHost {
+    fn start() -> () = "bf_discover"
+}
