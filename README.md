@@ -1,3 +1,5 @@
+<img src="packaging/arch/dev.bloodfin.BloodFin-256.png" width="160" alt="BloodFin icon: a triangle of bones dripping with blood">
+
 # BloodFin
 
 A native Jellyfin client for Linux, written in [Blood](https://github.com/anomalyco/blood). It plays films and TV shows, and keeps several servers and users signed in at once.
