@@ -1,0 +1,55 @@
+# BloodFin
+
+A native Jellyfin client for Linux, written in [Blood](https://github.com/anomalyco/blood). It plays films and TV shows, and keeps several servers and users signed in at once.
+
+It needs an x86_64 machine running Wayland, and has only been tested on Hyprland with an NVIDIA card.
+
+## Build and run
+
+Install [Blood](https://github.com/anomalyco/blood), then the libraries. On Arch:
+
+```sh
+sudo pacman -S --needed clang lld curl unzip patch mpv libsecret glib2 wayland \
+    libglvnd libxkbcommon libxcb harfbuzz fontconfig freetype2
+```
+
+Then, from this folder:
+
+```sh
+scripts/build
+build/bloodfin
+```
+
+The first build runs `scripts/setup`, which downloads Blood's UI toolkit and wgpu-native, applies `patches/`, and installs the Blood version this project uses. Run `scripts/setup` again after changing a patch or a pinned version; it replaces `pkg/`.
+
+To move the program elsewhere, take the whole `build` folder: it needs the files beside it.
+
+Sign-ins are stored in the system keyring, so a keyring service such as gnome-keyring has to be running. Without one, you sign in again at each launch.
+
+## Keys
+
+| Key           | Anywhere           | While playing                  |
+| ------------- | ------------------ | ------------------------------ |
+| Arrows        | Move between items | Seek 10 seconds, change volume |
+| Enter         | Open               |                                |
+| Escape        | Back               | Leave full screen, then stop   |
+| `/` or Ctrl+K | Search             |                                |
+| Space or `k`  |                    | Pause                          |
+| `f` or F11    |                    | Full screen                    |
+| `a`, `c`      |                    | Audio, subtitles               |
+| `m`           |                    | Mute                           |
+| `s`           |                    | Skip intro or credits          |
+| `n`, `p`      |                    | Next, previous                 |
+
+## Development
+
+```sh
+blood check app native
+blood test app
+```
+
+- `app/`: the interface and everything about Jellyfin
+- `native/`: C code for video (mpv), HTTP, the keyring, media keys and server discovery
+- `patches/`: changes to Blood's UI toolkit
+
+Settings and the account list are in `~/.config/bloodfin/accounts.json`. Set `BLOODFIN_MPV_LOG=1` to see mpv's messages.
