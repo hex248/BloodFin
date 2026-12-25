@@ -4,6 +4,8 @@
 
 A native Jellyfin client for Linux, macOS and Windows, written in [Blood](https://github.com/anomalyco/blood). It plays films and TV shows, and keeps several servers and users signed in at once.
 
+Website: [bloodfin.ob248.com](https://bloodfin.ob248.com)
+
 ## Install on Linux
 
 Packages for x86_64 are on the [releases page](https://github.com/hex248/BloodFin/releases).
