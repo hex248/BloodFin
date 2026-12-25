@@ -1,0 +1,22 @@
+#!/bin/sh
+# renders the app icon into packaging/arch. needs bun, baku (ba) and imagemagick.
+set -eu
+
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+name=dev.bloodfin.BloodFin
+tmp=$(mktemp -d)
+trap 'ba --session bloodfin-icon session.shutdown >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
+
+for cut in full bold; do
+    bun "$here/shapes.ts" "$here/jellyfin-logo.svg" "$tmp/$cut" "$cut"
+    ba --session bloodfin-icon script "$here/scene.js" --root "$tmp" \
+        --params "{\"size\":1024,\"samples\":256,\"meshes\":\"$tmp/$cut\",\"out\":\"$tmp/$cut.png\"}" >/dev/null
+    magick "$tmp/$cut.png" -trim +repage -background none -gravity center -extent '%[fx:max(w,h)*1.04]x%[fx:max(w,h)*1.04]' "$tmp/$cut-square.png"
+done
+
+for size in 512 256 128 64 48 32; do
+    cut=full
+    [ "$size" -gt 64 ] || cut=bold
+    magick "$tmp/$cut-square.png" -resize "${size}x$size" -strip \
+        -set Copyright "Based on the Jellyfin logo by the Jellyfin project, CC BY-SA 4.0" "$here/../arch/$name-$size.png"
+done
