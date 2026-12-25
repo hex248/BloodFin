@@ -83,7 +83,7 @@ priv fn run(jobs: std.sync.Channel<DecodeJob>, done: std.sync.Channel<Decoded>) 
     ) {
         s.now_ms = now_ms()
         let handle = r.window_handle(ui.app.MAIN)
-        s.own_frame = native.SystemHost.needs_controls(handle) == 1
+        s.frame = native.SystemHost.frame(handle)
         let news = drain_native(mut s, mut desk, mut g, jobs)
         if s.play.active && read_player(mut s) { news = true }
         if desk.player_open && show_frame(mut s, handle) { news = true }

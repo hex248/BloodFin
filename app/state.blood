@@ -258,8 +258,8 @@ pub struct State {
     pub notice_until_ms: u64 = 0
     pub play: Playing = Playing {}
     pub fullscreen: bool = false
-    /// True when the desktop draws no title bar, so the window has its own buttons.
-    pub own_frame: bool = false
+    /// Where the window's buttons are, one of `native.FRAME_*`.
+    pub frame: u32 = native.FRAME_SYSTEM
     /// The playing video, where the window has to draw it itself.
     pub picture: ui.ImageId = ui.ImageId.none()
     pub now_ms: u64 = 0

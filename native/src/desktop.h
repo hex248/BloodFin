@@ -34,9 +34,12 @@ void bf_desktop_keep_awake(bool awake);
 enum { BF_PLACE_ASSETS, BF_PLACE_CONFIG };
 size_t bf_place(uint32_t which, uint8_t *out, size_t cap);
 
-// title bar duties, for desktops that leave them to the app.
+// where the window's buttons are: in a title bar of the system's, missing, so the app has to draw
+// them, or laid over the app's own top left corner.
+enum { BF_FRAME_SYSTEM, BF_FRAME_MISSING, BF_FRAME_OVERLAID };
+uint32_t bf_window_frame(uint64_t host);
+// title bar duties, for a missing one.
 enum { BF_WINDOW_DRAG, BF_WINDOW_MINIMIZE, BF_WINDOW_MAXIMIZE };
-uint32_t bf_window_needs_controls(uint64_t host);
 void     bf_window_action(uint64_t host, uint32_t action);
 
 // waits briefly for keyring writes still under way.

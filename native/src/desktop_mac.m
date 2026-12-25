@@ -181,8 +181,8 @@ void bf_desktop_keep_awake(bool awake) {
     }
 }
 
-// the system draws the title bar here.
-uint32_t bf_window_needs_controls(uint64_t host) { (void)host; return 0; }
+// the toolkit lets our drawing run under a see-through title bar.
+uint32_t bf_window_frame(uint64_t host) { (void)host; return BF_FRAME_OVERLAID; }
 void     bf_window_action(uint64_t host, uint32_t action) { (void)host; (void)action; }
 
 // places

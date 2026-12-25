@@ -55,10 +55,10 @@ priv fn draw_failure(s: State, mut v: ui.View<Msg>) {
 
 priv fn draw_top(s: State, w: f32, mut v: ui.View<Msg>) {
     let fade = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0, 0.75), to: ui.Color.from_rgb(0, 0.0), vertical: true }), fade_enter: true, fade_exit: true })
-    v.row("top", ui.Box { h: .Fixed(120.0), gap: 14.0, pad: ui.Insets { left: PAD - 8.0, right: PAD, top: 24.0 }, style: fade }) { mut v =>
+    v.row("top", ui.Box { h: .Fixed(120.0), gap: 14.0, pad: ui.Insets { left: PAD - 8.0 + s.frame_inset(), right: PAD, top: 24.0 }, style: fade }) { mut v =>
         icon_button(mut v, "close", bloodfin.icon.ARROW_LEFT, "Stop and go back", 44.0, false, .ClosePlayer)
         let item = s.play.item.clone()
-        let text_w = w - PAD * 2.0 - 60.0 - s.frame_room()
+        let text_w = w - PAD * 2.0 - 60.0 - s.frame_room() - s.frame_inset()
         v.col("names", ui.Box { gap: 3.0, pad: ui.Insets { top: 2.0 } }) { mut v =>
             if item.series_name is .Some(show) {
                 line(mut v, "title", show, text_w, ink(18.0, SEMIBOLD, TEXT))

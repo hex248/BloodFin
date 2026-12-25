@@ -9,11 +9,13 @@ function Shot($name) {
     $image.Save("$Out/$name.png")
 }
 function Keys($keys, $wait) { [System.Windows.Forms.SendKeys]::SendWait($keys); Start-Sleep $wait }
+# one key at a time: a build machine draws slowly.
+function Type($text) { foreach ($c in $text.ToCharArray()) { [System.Windows.Forms.SendKeys]::SendWait("$c"); Start-Sleep -Milliseconds 100 } }
 $p = Start-Process $App -PassThru -RedirectStandardError "$Out/app.log"
 Start-Sleep 8; Shot 1-start
 (New-Object -ComObject WScript.Shell).AppActivate($p.Id) | Out-Null
-Keys 'http://localhost:8096' 1; Keys '{ENTER}' 4; Shot 2-sign-in
-Keys 'alice{TAB}alice-pass' 1; Keys '{ENTER}' 8; Shot 3-home
+Type 'http://localhost:8096'; Keys '{ENTER}' 4; Shot 2-sign-in
+Type 'alice'; Keys '{TAB}' 1; Type 'alice-pass'; Keys '{ENTER}' 8; Shot 3-home
 Keys '{TAB}' 1; Keys '{ENTER}' 8; Shot 4-playing
 Start-Sleep 5; Keys '{TAB}' 1; Shot 5-controls
 Keys 'f' 4; Shot 6-fullscreen

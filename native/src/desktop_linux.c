@@ -153,7 +153,7 @@ void bf_desktop_keep_awake(bool awake) { on_glib(run_awake, GINT_TO_POINTER(awak
 uint64_t blood_linux_needs_controls(uint64_t handle);
 void     blood_linux_window_action(uint64_t handle, uint32_t action);
 
-uint32_t bf_window_needs_controls(uint64_t host) { return (uint32_t)blood_linux_needs_controls(host); }
+uint32_t bf_window_frame(uint64_t host) { return blood_linux_needs_controls(host) ? BF_FRAME_MISSING : BF_FRAME_SYSTEM; }
 void     bf_window_action(uint64_t host, uint32_t action) { blood_linux_window_action(host, action); }
 
 // places

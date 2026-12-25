@@ -37,6 +37,13 @@ pub extern service MediaHost {
 pub const PLACE_ASSETS: u32 = 0
 pub const PLACE_CONFIG: u32 = 1
 
+/// The system's own title bar.
+pub const FRAME_SYSTEM: u32 = 0
+/// No title bar, so the app has to offer its own buttons.
+pub const FRAME_MISSING: u32 = 1
+/// The system's buttons, laid over the window's top left corner.
+pub const FRAME_OVERLAID: u32 = 2
+
 pub const WINDOW_DRAG: u32 = 0
 pub const WINDOW_MINIMIZE: u32 = 1
 pub const WINDOW_MAXIMIZE: u32 = 2
@@ -44,8 +51,8 @@ pub const WINDOW_MAXIMIZE: u32 = 2
 /// What differs between desktops.
 pub extern service SystemHost {
     fn place(which: u32, mut out: [u8]) -> u64 = "bf_place"
-    /// 1 when the desktop leaves drawing a title bar to the app.
-    fn needs_controls(host: u64) -> u32 = "bf_window_needs_controls"
+    /// One of `FRAME_*`.
+    fn frame(host: u64) -> u32 = "bf_window_frame"
     fn window(host: u64, action: u32) -> () = "bf_window_action"
 }
 

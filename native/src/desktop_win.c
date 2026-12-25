@@ -5,6 +5,7 @@
 #include <initguid.h>
 #include <roapi.h>
 #include <shlobj.h>
+#include <knownfolders.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -190,7 +191,7 @@ void bf_desktop_keep_awake(bool awake) {
 }
 
 // the system draws the title bar here.
-uint32_t bf_window_needs_controls(uint64_t host) { (void)host; return 0; }
+uint32_t bf_window_frame(uint64_t host) { (void)host; return BF_FRAME_SYSTEM; }
 void     bf_window_action(uint64_t host, uint32_t action) { (void)host; (void)action; }
 
 // places

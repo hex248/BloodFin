@@ -4,12 +4,14 @@ set -uo pipefail
 app=${1:?} out=${2:?}
 mkdir -p "$out"
 keys() { osascript -e "tell application \"System Events\" to $1"; }
+# one key at a time: a build machine draws slowly, and the toolkit only holds a few keys per frame.
+type() { osascript -e "repeat with c in characters of \"$1\"" -e 'tell application "System Events" to keystroke c' -e 'delay 0.1' -e 'end repeat'; }
 shot() { screencapture -x "$out/$1.png"; }
 "$app" > "$out/app.log" 2>&1 &
 pid=$!
 sleep 8; shot 1-start
-keys 'keystroke "http://localhost:8096"'; sleep 1; keys 'key code 36'; sleep 4; shot 2-sign-in
-keys 'keystroke "alice"'; keys 'key code 48'; keys 'keystroke "alice-pass"'; sleep 1; keys 'key code 36'; sleep 8; shot 3-home
+type http://localhost:8096; sleep 1; keys 'key code 36'; sleep 4; shot 2-sign-in
+type alice; keys 'key code 48'; sleep 1; type alice-pass; sleep 1; keys 'key code 36'; sleep 8; shot 3-home
 keys 'key code 48'; sleep 1; keys 'key code 36'; sleep 8; shot 4-playing
 sleep 5; keys 'key code 48'; sleep 1; shot 5-controls
 keys 'keystroke "f"'; sleep 4; shot 6-fullscreen
