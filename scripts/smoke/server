@@ -5,6 +5,7 @@ dir=${1:?usage: server DIR}
 mkdir -p "$dir/media/Red Tide (2021)"
 cd "$dir"
 here=$(pwd)
+media=$here/media
 base=https://repo.jellyfin.org/files/server
 case $(uname -s) in
 Darwin)
@@ -17,6 +18,7 @@ Darwin)
     name=$(curl -fsSL $base/windows/latest-stable/amd64/ | grep -oE 'jellyfin_[0-9.]+-amd64\.zip' | head -1)
     curl -fsSL "$base/windows/latest-stable/amd64/$name" -o server.zip
     7z x -y -bso0 server.zip
+    media=$(cygpath -w "$here/media") # with forward slashes, jellyfin finds the film but won't list it.
     here=$(cygpath -m "$here")
     ffmpeg=$here/jellyfin/ffmpeg.exe
     server=./jellyfin/jellyfin.exe
@@ -43,7 +45,7 @@ post $url/Startup/User -d '{"Name":"alice","Password":"alice-pass"}'
 post -X POST $url/Startup/Complete
 token=$(post $url/Users/AuthenticateByName -H "$who" -d '{"Username":"alice","Pw":"alice-pass"}' | sed -E 's/.*"AccessToken":"([^"]+)".*/\1/')
 post -X POST -G "$url/Library/VirtualFolders" --data-urlencode name=Movies --data-urlencode collectionType=movies \
-    --data-urlencode "paths=$here/media" --data-urlencode refreshLibrary=true -H "$who, Token=\"$token\""
+    --data-urlencode "paths=$media" --data-urlencode refreshLibrary=true -H "$who, Token=\"$token\""
 for try in $(seq 20); do
     found=$(curl -fs "$url/Items?recursive=true&includeItemTypes=Movie" -H "$who, Token=\"$token\"" || true)
     grep -q '"RunTimeTicks"' <<< "$found" && exit 0
