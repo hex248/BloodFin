@@ -73,11 +73,16 @@ typedef __x_ABI_CWindows_CMedia_CISystemMediaTransportControlsButtonPressedEvent
 typedef __FITypedEventHandler_2_Windows__CMedia__CSystemMediaTransportControls_Windows__CMedia__CSystemMediaTransportControlsButtonPressedEventArgs     Handler;
 typedef __FITypedEventHandler_2_Windows__CMedia__CSystemMediaTransportControls_Windows__CMedia__CSystemMediaTransportControlsButtonPressedEventArgsVtbl HandlerVtbl;
 
+// the sdk's headers declare these but no library holds them.
+static const IID INTEROP_ID = { 0xddb0472d, 0xc911, 0x4a1f, { 0x86, 0xd9, 0xdc, 0x3d, 0x71, 0xa9, 0x5f, 0x5a } };
+static const IID CONTROLS_ID = { 0x99fa3ff4, 0x1742, 0x42a6, { 0x90, 0x2e, 0x08, 0x7d, 0x41, 0xf9, 0x65, 0xec } };
+static const IID PRESSED_HANDLER_ID = { 0x0557e996, 0x7b23, 0x5bae, { 0xaa, 0x81, 0xea, 0x0d, 0x67, 0x11, 0x43, 0xa4 } };
+
 static Controls *g_controls;
 
 static HRESULT STDMETHODCALLTYPE handler_query(Handler *self, REFIID iid, void **out) {
     if (!IsEqualIID(iid, &IID_IUnknown) && !IsEqualIID(iid, &IID_IAgileObject)
-        && !IsEqualIID(iid, &IID___FITypedEventHandler_2_Windows__CMedia__CSystemMediaTransportControls_Windows__CMedia__CSystemMediaTransportControlsButtonPressedEventArgs)) {
+        && !IsEqualIID(iid, &PRESSED_HANDLER_ID)) {
         *out = NULL;
         return E_NOINTERFACE;
     }
@@ -125,10 +130,10 @@ static Controls *controls(void) {
     ISystemMediaTransportControlsInterop *interop = NULL;
     static const wchar_t class_name[] = L"Windows.Media.SystemMediaTransportControls";
     if (FAILED(WindowsCreateString(class_name, ARRAYSIZE(class_name) - 1, &name))) return NULL;
-    HRESULT hr = RoGetActivationFactory(name, &IID_ISystemMediaTransportControlsInterop, (void **)&interop);
+    HRESULT hr = RoGetActivationFactory(name, &INTEROP_ID, (void **)&interop);
     WindowsDeleteString(name);
     if (FAILED(hr)) return NULL;
-    hr = interop->lpVtbl->GetForWindow(interop, window, &IID___x_ABI_CWindows_CMedia_CISystemMediaTransportControls, (void **)&g_controls);
+    hr = interop->lpVtbl->GetForWindow(interop, window, &CONTROLS_ID, (void **)&g_controls);
     interop->lpVtbl->Release(interop);
     if (FAILED(hr)) return g_controls = NULL;
     EventRegistrationToken token;
