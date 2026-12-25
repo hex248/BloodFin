@@ -2,10 +2,10 @@
 # test` and `blood check` as well as builds.
 case $(uname -s) in
 MINGW* | MSYS*)
-    CPATH=$(cygpath -w "$PWD/.deps/win/include")
+    INCLUDE="$(cygpath -w "$PWD/.deps/win/include");${INCLUDE:?run this from a visual studio developer prompt}"
     LIB="$(cygpath -w "$PWD/.deps/win/lib");${LIB:?run this from a visual studio developer prompt}"
     PATH="$PWD/.deps/win/bin:$PATH"
-    export CPATH LIB PATH
+    export INCLUDE LIB PATH
     ;;
 Darwin)
     export BLOOD_CC="$PWD/scripts/cc" MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
