@@ -80,6 +80,27 @@ appimage)
         *) keep "$file" ;;
         esac
     done
+    # the licenses of the libraries inside, and where to get the source of exactly these versions.
+    doc=$tree/usr/share/doc/bloodfin
+    mkdir -p "$doc/libraries"
+    find $tree/usr/lib -name '*.so*' -type f -printf '%f\n' | sort -u | while read -r name; do
+        owner=$(dpkg -S "*/$name" | sed -n '1s/[:,].*//p')
+        [ -n "$owner" ] || { echo "no package has $name" >&2; exit 1; }
+        echo "$owner"
+    done | sort -u > /tmp/owners
+    {
+        echo "This AppImage includes libraries from Ubuntu, changed only in where they look for each other. Their licenses are in the libraries folder."
+        echo "The source of each one, with Ubuntu's changes and build instructions:"
+        echo
+        while read -r owner; do
+            cp -L "/usr/share/doc/$owner/copyright" "$doc/libraries/$owner.txt"
+            dpkg-query -W -f 'https://launchpad.net/ubuntu/+source/${source:Package}/${source:Version}\n' "$owner"
+        done < /tmp/owners | sort -u
+        echo
+        echo "The source of BloodFin: https://github.com/hex248/BloodFin/tree/v$version"
+    } > "$doc/libraries/SOURCES.txt"
+    # the licenses those files refer to instead of repeating.
+    cp -rL /usr/share/common-licenses "$doc/libraries/"
     rm -f $tree/AppRun $tree/$id.* $tree/.DirIcon
     install -m755 packaging/linux/AppRun $tree/AppRun
     cp $tree/usr/share/applications/$id.desktop $tree/

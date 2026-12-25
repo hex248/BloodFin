@@ -163,4 +163,6 @@ Settings and the account list are in `accounts.json`, in `~/.config/bloodfin`, `
 
 BloodFin is free software under the [GNU General Public License](LICENSE), version 3 or any later version.
 
+The AppImage includes mpv and other libraries from Ubuntu. Their licenses, and links to their source, are inside it in `usr/share/doc/bloodfin/libraries`. To unpack it, run it with `--appimage-extract`.
+
 The icon is based on the [Jellyfin logo](https://github.com/jellyfin/jellyfin-ux) by the Jellyfin project, changed and shared under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). BloodFin is not made or endorsed by the Jellyfin project.
