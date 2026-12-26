@@ -104,8 +104,8 @@ priv fn draw_main(s: State, g: Gallery, mut v: ui.View<Msg>) {
         .None => {}
         .Accounts => draw_accounts_menu(s, g, mut v)
         .Libraries => draw_libraries_menu(s, page, mut v)
-        .Genres => draw_genres_menu(s, page, mut v)
-        .Years => draw_years_menu(s, page, mut v)
+        .Filters => draw_filters_menu(s, page, mut v)
+        .Sorting => draw_sort_menu(s, page, mut v)
         .Letters => draw_letters_menu(s, page, mut v)
         .Playlists => draw_playlists_menu(s, mut v)
     }
@@ -500,7 +500,7 @@ priv fn draw_empty(text: str, mut v: ui.View<Msg>) {
 priv fn draw_listing(s: State, page: Page, g: Gallery, mut v: ui.View<Msg>) {
     let room = v.width() - GUTTER * 2.0
     let title = v.measure_text(page.title, ui.Font.sized(30.0, BOLD)) + 90.0
-    let beside = page.kind is .Library && title + filters_width(page, mut v) <= room
+    let beside = page.has_filters() && title + filters_width(page, mut v) <= room
     v.col("listing", ui.Box { gap: 24.0, pad: ui.Insets { left: GUTTER, right: GUTTER, top: BAR + 14.0, bottom: 48.0 } }) { mut v =>
         if page.kind is .Search {
             v.col("find", ui.Box { w: .Fixed(std.num.min(v.width() - GUTTER * 2.0, 560.0)) }) { mut v =>
@@ -515,14 +515,18 @@ priv fn draw_listing(s: State, page: Page, g: Gallery, mut v: ui.View<Msg>) {
                     draw_filters(page, room, mut v)
                 }
             }
-            if page.kind is .Library && !beside { draw_filters(page, room, mut v) }
+            if page.has_filters() && !beside { draw_filters(page, room, mut v) }
+            draw_picked(page, room, mut v)
         }
         if !page.error.is_empty() { draw_problem(page.error, mut v) } else if page.items.is_empty() {
             if page.kind is .Search && page.query.trim().is_empty() { draw_empty("Type to search this server.", mut v) } else if !page.loading {
-                draw_empty(if page.kind is .Favorites { "Mark something as a favorite and it will show up here." } else { "Nothing matches." }, mut v)
+                draw_empty(if page.kind is .Favorites && page.picked.is_empty() && page.letter.is_empty() { "Mark something as a favorite and it will show up here." } else { "Nothing matches." }, mut v)
             }
         } else { draw_grid(s, page, g, .Open, mut v) }
-        if page.total > PAGE_SIZE && page.error.is_empty() {
+        if page.sort is .Random && page.total > PAGE_SIZE && page.error.is_empty() {
+            // the server shuffles for every page, so a second one would repeat films from the first.
+            v.row("again", ui.Box { justify: .Center }) { mut v => icon_label_button(mut v, "shuffle", bloodfin.icon.SHUFFLE, "Shuffle again", .Plain, .SortBy { sort: .Random }) }
+        } else if page.total > PAGE_SIZE && page.error.is_empty() {
             v.row("pages", ui.Box { gap: 14.0, align: .Center, justify: .Center }) { mut v =>
                 if page.start > 0 { push_button(mut v, "less", "Previous", .Plain, .Turn { by: -1 }) }
                 words(mut v, "where", "Page ${page.start / PAGE_SIZE + 1} of ${(page.total + PAGE_SIZE - 1) / PAGE_SIZE}", ink(14.0, MEDIUM, MUTED))
@@ -533,14 +537,15 @@ priv fn draw_listing(s: State, page: Page, g: Gallery, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_grid(s: State, page: Page, g: Gallery, does: Press, mut v: ui.View<Msg>) {
-    let cards = fit_cards(v.width() - GUTTER * 2.0, 168.0)
+    let wide = page.episodes
+    let cards = fit_cards(v.width() - GUTTER * 2.0, if wide { 270.0 } else { 168.0 })
     v.col("grid", ui.Box { gap: 26.0 }) { mut v =>
         let row: u64 = 0
         while row * cards.count < page.items.len() {
             let first = row * cards.count
             let end = std.num.min(first + cards.count, page.items.len())
             v.row_at("line", row, ui.Box { gap: GAP }) { mut v =>
-                for i in first..end { draw_card(s, page.items[i], g, i, cards.w, false, does, mut v) }
+                for i in first..end { draw_card(s, page.items[i], g, i, cards.w, wide, does, mut v) }
             }
             row += 1
         }
@@ -611,7 +616,7 @@ priv fn draw_actions(page: Page, item: bloodfin.api.Item, mut v: ui.View<Msg>) {
         if item.is("BoxSet") || item.is("Playlist") {
             if !page.items.is_empty() { icon_label_button(mut v, "play", bloodfin.icon.PLAY, "Play all", .Primary, .PlayAll { from: 0 }) }
             if page.items.len() > 1 { icon_label_button(mut v, "shuffle", bloodfin.icon.SHUFFLE, "Shuffle", .Plain, .ShuffleAll) }
-        } else {
+        } else if (item.location_type.clone() ?? "") != "Virtual" {
             let label = if item.position_ms() > 0 { "Resume from ${clock(item.position_ms())}" } else { "Play" }
             icon_label_button(mut v, "play", bloodfin.icon.PLAY, label, .Primary, .Play { id: item.id.clone(), from_start: false })
             if item.position_ms() > 0 { push_button(mut v, "restart", "From the start", .Plain, .Play { id: item.id.clone(), from_start: true }) }

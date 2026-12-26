@@ -9,73 +9,223 @@ pub struct LibrarySort {
     pub reversed: bool = false
 }
 
-/// Whether films and shows can be told apart by genre and year here.
-pub fn Page.has_genres(p: Page) -> bool { p.kind is .Library && (p.of is "movies" | "tvshows" | "boxsets") }
-pub fn Page.has_years(p: Page) -> bool { p.has_genres() || (p.kind is .Library && p.of == "genre") }
+/// One thing to narrow a listing down by. `value` is what the server calls it.
+pub struct Pick {
+    pub facet: Facet
+    pub value: str
+    pub name: str
+}
+
+/// Watched or not, and the like. These have buttons of their own, or are always there to pick.
+priv fn fixed_choices(facet: Facet) -> Vec<(str, str)> {
+    match facet {
+        .Status => [("IsUnplayed", "Unwatched"), ("IsPlayed", "Watched"), ("IsResumable", "In progress"), ("IsFavorite", "Favorites")]
+        .Airing => [("Continuing", "Still running"), ("Ended", "Ended"), ("Unreleased", "Not released yet")]
+        .Episodes => [("special", "Specials"), ("missing", "Missing"), ("unaired", "Not aired yet")]
+        .Video => [("sd", "SD"), ("hd", "HD"), ("is4K", "4K"), ("is3D", "3D"), ("Dvd", "DVD"), ("BluRay", "Blu-ray"), ("Iso", "ISO")]
+        .Extras => [("hasSubtitles", "Subtitles"), ("hasTrailer", "Trailers"), ("hasSpecialFeature", "Extras"), ("hasThemeSong", "Theme songs"), ("hasThemeVideo", "Theme videos")]
+        _ => []
+    }
+}
+
+pub fn Facet.title(f: Facet) -> str {
+    match f {
+        .Status => "Status"
+        .Airing => "Show status"
+        .Episodes => "Episodes"
+        .Genres => "Genres"
+        .Years => "Years"
+        .Ratings => "Age ratings"
+        .Studios => "Studios"
+        .Tags => "Tags"
+        .Video => "Video"
+        .Extras => "Comes with"
+        .Audio => "Audio language"
+        .Subtitles => "Subtitle language"
+    }
+}
+
+/// Whether the server decides what there is to pick.
+priv fn Facet.is_listed(f: Facet) -> bool { fixed_choices(f).len() == 0 }
+
+/// What a listing can be narrowed down by, for the kinds of things in it.
+pub fn Page.facets(p: Page) -> Vec<Facet> {
+    if p.kind is .Favorites { return [.Status, .Genres, .Years, .Ratings, .Tags, .Audio, .Subtitles] }
+    if p.episodes { return [.Status, .Episodes, .Genres, .Years, .Ratings, .Tags, .Video, .Extras, .Audio, .Subtitles] }
+    match p.of {
+        "movies" => [.Status, .Genres, .Years, .Ratings, .Studios, .Tags, .Video, .Extras, .Audio, .Subtitles]
+        "tvshows" => [.Status, .Airing, .Genres, .Years, .Ratings, .Studios, .Tags, .Video, .Extras, .Audio, .Subtitles]
+        "genre" => [.Status, .Years, .Ratings, .Studios, .Tags, .Video, .Extras, .Audio, .Subtitles]
+        "" => [.Status, .Genres, .Years, .Ratings, .Tags, .Audio, .Subtitles]
+        _ => [.Status, .Genres, .Years, .Ratings, .Tags]
+    }
+}
+
+/// The orders that mean something for the kinds of things in a listing.
+pub fn Page.sorts(p: Page) -> Vec<Sort> {
+    if p.kind is .Favorites { return [.Name, .Added, .Released, .Rating, .Critics, .Played, .Plays, .Parental, .Runtime, .Random] }
+    if p.episodes { return [.Name, .Added, .Released, .Rating, .Played, .Plays, .Parental, .Runtime, .Random] }
+    match p.of {
+        "movies" => [.Name, .Added, .Released, .Rating, .Critics, .Played, .Plays, .Parental, .Runtime, .Random]
+        "tvshows" => [.Name, .Added, .Updated, .Released, .Rating, .Played, .Parental, .Random]
+        "boxsets" => [.Name, .Added, .Released, .Rating, .Parental, .Random]
+        "playlists" => [.Name, .Added, .Updated, .Released, .Runtime, .Random]
+        "genre" => [.Name, .Added, .Updated, .Released, .Rating, .Critics, .Played, .Plays, .Parental, .Runtime, .Random]
+        "" => [.Name, .Added, .Updated, .Released, .Rating, .Critics, .Played, .Plays, .Parental, .Runtime, .Folders, .Random]
+        _ => [.Name, .Added, .Released, .Rating, .Played, .Plays, .Parental, .Runtime, .Folders, .Random]
+    }
+}
+
+pub fn Page.sort_name(p: Page, sort: Sort) -> str {
+    match sort {
+        .Name => if p.episodes { "Show" } else { "Name" }
+        .Added => "Date added"
+        .Released => "Release date"
+        .Rating => "Rating"
+        .Critics => "Critics' rating"
+        .Played => "Last watched"
+        .Plays => "Times watched"
+        .Parental => "Age rating"
+        .Runtime => "Length"
+        .Updated => if p.of == "playlists" { "Last changed" } else { "Newest episode" }
+        .Folders => "Folders first"
+        .Random => "Random"
+    }
+}
+
+/// Whether the listing can be narrowed down and sorted.
+pub fn Page.has_filters(p: Page) -> bool { p.kind is .Library | .Favorites }
+/// Episodes are sorted by where they come in their show, so a letter would find nothing.
+pub fn Page.has_letters(p: Page) -> bool { p.has_filters() && !p.episodes }
 
 /// Whether the first thing listed is the lowest: A, the oldest or the worst.
-pub fn Page.ascending(p: Page) -> bool { (p.sort is .Name) != p.reversed }
+pub fn Page.ascending(p: Page) -> bool { (p.sort is .Name | .Parental | .Runtime | .Folders) != p.reversed }
+
+pub fn Page.has(p: Page, facet: Facet, value: str) -> bool {
+    for x in p.picked { if x.facet == facet && x.value == value { return true } }
+    false
+}
+
+/// What there is to pick, leaving out what doesn't match the search box.
+pub fn Page.picks_of(p: Page, facet: Facet, find: str) -> Vec<Pick> {
+    let all: Vec<Pick> = []
+    // everything there is a favorite already.
+    for (value, name) in fixed_choices(facet) { if !(p.kind is .Favorites && value == "IsFavorite") { all.push(Pick { facet, value: value.clone(), name: name.clone() }) } }
+    for x in p.listed { if x.facet == facet { all.push(x.clone()) } }
+    let wanted = std.text.lower(find.trim())
+    if wanted.is_empty() { all } else { all.filter { x => std.text.lower(x.name).contains(wanted) } }
+}
+
+/// Facets with something to pick, or that may still get something.
+pub fn Page.open_facets(p: Page) -> Vec<Facet> {
+    p.facets().filter { f => !f.is_listed() || !p.picks_of(f, "").is_empty() }
+}
 
 pub fn State.toggle_menu(mut s: State, menu: Menu) {
     s.menu = if s.menu == menu { .None } else { menu }
-    if s.menu is .Genres | .Years { s.load_choices() }
+    s.facet = .None
+    s.find = ""
+    if s.menu is .Filters { s.load_choices() }
 }
 
-/// Asks once per page which genres and years there are to choose from.
+/// Opens one part of the filters menu, or closes it again.
+pub fn State.open_facet(mut s: State, facet: Facet) {
+    s.facet = if s.facet == .Some(facet) { .None } else { .Some(facet) }
+    s.find = ""
+}
+
+/// Asks once per page what there is to choose from.
 priv fn State.load_choices(mut s: State) {
     let at = s.pages.len() - 1
     if !(s.pages[at].choices is .Unknown) { return }
+    // picking something gives the page a new serial, and these answers still belong to it then.
+    s.serial += 1
+    let page = s.serial
+    s.pages[at].asking = page
+    let user = s.session.user.clone()
+    let (id, types) = (s.pages[at].id.clone(), item_types(s.pages[at]))
+    let kinds = if types.is_empty() { "" } else { "&includeItemTypes=$types" }
+    let within = if id.is_empty() { "" } else { "&parentId=$id" }
+    // the server only lists years and age ratings one library at a time.
+    let libraries: Vec<str> = []
+    if !id.is_empty() { libraries.push(id) } else {
+        for view in s.views { if (view.collection_type.clone() ?? "") is "movies" | "tvshows" | "homevideos" | "" { libraries.push(view.id.clone()) } }
+    }
     s.pages[at].choices = .Loading
-    let page = s.pages[at].serial
-    if s.pages[at].of == "genre" {
-        // the server only lists the filters of one library at a time.
-        s.get(.Choices { page }, "/Years?userId=${s.session.user}&recursive=true&includeItemTypes=Movie,Series&enableImages=false&enableUserData=false")
-        return
+    s.pages[at].listed = []
+    s.pages[at].awaited = libraries.len() + 1
+    s.pages[at].missed = false
+    for library in libraries { s.get(.Choices { page, part: .Basics }, "/Items/Filters?userId=$user&parentId=$library$kinds") }
+    s.get(.Choices { page, part: .Languages }, "/Items/Filters2?userId=$user$within$kinds")
+    if s.pages[at].facets().contains(.Studios) {
+        s.pages[at].awaited += 1
+        s.get(.Choices { page, part: .Studios }, "/Studios?userId=$user$within$kinds&enableImages=false&enableUserData=false&enableTotalRecordCount=false")
     }
-    let types = match s.pages[at].of { "movies" => "Movie", "tvshows" => "Series", _ => "BoxSet" }
-    s.get(.Choices { page }, "/Items/Filters?userId=${s.session.user}&parentId=${s.pages[at].id}&includeItemTypes=$types")
 }
 
-pub fn State.on_choices(mut s: State, at: u64, status: i64, body: [u8]) {
-    let answer: Option<bloodfin.api.Filters> = if status != 200 { .None } else if s.pages[at].of == "genre" { .Some(years_listed(body)) } else { bloodfin.api.parse<bloodfin.api.Filters>(body) }
-    let .Some(found) = answer else {
-        // asked for again the next time the menu opens.
-        s.pages[at].choices = .Unknown
-        s.menu = .None
-        s.notify("Couldn't load the filters. ${failure_text(status)}")
-        return
+pub fn State.on_choices(mut s: State, at: u64, part: ChoicePart, status: i64, body: [u8]) {
+    let found: Vec<Pick> = []
+    if status != 200 {
+        if !s.pages[at].missed { s.notify("Couldn't load all the filters. ${failure_text(status)}") }
+        s.pages[at].missed = true
+    } else if part is .Studios {
+        for x in read_items(body).items { found.push(Pick { facet: .Studios, value: x.id.clone(), name: x.title() }) }
+    } else if bloodfin.api.parse<bloodfin.api.Filters>(body) is .Some(answer) {
+        if part is .Basics {
+            for x in answer.genres { found.push(Pick { facet: .Genres, value: x.clone(), name: x.clone() }) }
+            for x in answer.years { found.push(Pick { facet: .Years, value: "$x", name: "$x" }) }
+            for x in answer.official_ratings { found.push(Pick { facet: .Ratings, value: x.clone(), name: x.clone() }) }
+            for x in answer.tags { found.push(Pick { facet: .Tags, value: x.clone(), name: x.clone() }) }
+        }
     }
-    s.pages[at].genres = found.genres.clone()
-    s.pages[at].years = []
-    for i in 0..found.years.len() { s.pages[at].years.push(found.years[found.years.len() - 1 - i]) }
-    s.pages[at].choices = .Known
+    if status == 200 && part is .Languages && bloodfin.api.parse<bloodfin.api.Languages>(body) is .Some(answer) {
+        for x in answer.audio_languages { found.push(Pick { facet: .Audio, value: x.value.clone() ?? "", name: x.name.clone() ?? "" }) }
+        for x in answer.subtitle_languages { found.push(Pick { facet: .Subtitles, value: x.value.clone() ?? "", name: x.name.clone() ?? "" }) }
+    }
+    s.pages[at].add_choices(move found)
+    s.pages[at].awaited -= std.num.min(s.pages[at].awaited, 1)
+    // whatever is missing is asked for again the next time the menu opens.
+    if s.pages[at].awaited == 0 { s.pages[at].choices = if s.pages[at].missed { .Unknown } else { .Known } }
 }
 
-/// The years there are, oldest first, from a list with an item for each.
-priv fn years_listed(body: [u8]) -> bloodfin.api.Filters {
-    let years: Vec<i64> = []
-    for x in read_items(body).items {
-        let year = (x.name.clone() ?? "").parse_i64() ?? 0
-        if year > 0 { years.push(year) }
+/// Adds what isn't there yet, by name and with the latest year first.
+priv fn Page.add_choices(mut p: Page, move found: Vec<Pick>) {
+    let known = std.Set.new<str>()
+    for x in p.listed { let _ = known.insert("${x.facet.title()} ${x.value}") }
+    for x in found {
+        if x.value.is_empty() || x.name.is_empty() || !known.insert("${x.facet.title()} ${x.value}") { continue }
+        p.listed.push(x.clone())
     }
-    years.sort()
-    bloodfin.api.Filters { years }
+    p.listed.sort_by() { a, b =>
+        if a.facet != b.facet { std.text.cmp(a.facet.title(), b.facet.title()) } else if a.facet is .Years { std.text.cmp(b.value, a.value) } else { std.text.cmp(std.text.lower(a.name), std.text.lower(b.name)) }
+    }
 }
 
-pub fn State.pick_genre(mut s: State, genre: str) {
+/// Which others can't be true along with a choice.
+priv fn rules_out(value: str) -> str {
+    match value {
+        "IsPlayed" => "IsUnplayed"
+        "IsUnplayed" => "IsPlayed"
+        "sd" => "hd"
+        "hd" => "sd"
+        _ => ""
+    }
+}
+
+/// Adds a filter, or takes it away again.
+pub fn State.toggle_pick(mut s: State, pick: Pick) {
     let at = s.pages.len() - 1
-    s.menu = .None
-    if s.pages[at].genre == genre { return }
-    s.pages[at].genre = genre.clone()
+    let had = s.pages[at].has(pick.facet, pick.value)
+    let against = rules_out(pick.value)
+    s.pages[at].picked = s.pages[at].picked.clone().filter { x => x.facet != pick.facet || (x.value != pick.value && x.value != against) }
+    if !had { s.pages[at].picked.push(pick.clone()) }
     s.replace_listing(at, 0)
 }
 
-/// 0 is any year.
-pub fn State.pick_year(mut s: State, year: i64) {
+pub fn State.clear_filters(mut s: State) {
     let at = s.pages.len() - 1
-    s.menu = .None
-    if s.pages[at].year == year { return }
-    s.pages[at].year = year
+    s.pages[at].picked = []
+    s.pages[at].letter = ""
     s.replace_listing(at, 0)
 }
 
@@ -88,20 +238,38 @@ pub fn State.pick_letter(mut s: State, letter: str) {
     s.replace_listing(at, 0)
 }
 
+/// Lists the episodes of a library instead of its shows, or goes back to those.
+pub fn State.show_episodes(mut s: State, on: bool) {
+    let at = s.pages.len() - 1
+    if s.pages[at].episodes == on { return }
+    s.pages[at].episodes = on
+    // the two have different things to pick from.
+    s.pages[at].picked = []
+    s.pages[at].letter = ""
+    s.pages[at].choices = .Unknown
+    let (sort, reversed) = s.sort_of(s.pages[at].sort_key())
+    s.pages[at].sort = sort
+    s.pages[at].reversed = reversed
+    s.replace_listing(at, 0)
+}
+
 /// Sorts a listing, or turns it around when it is already sorted that way.
 pub fn State.sort_by(mut s: State, sort: Sort) {
     let at = s.pages.len() - 1
-    s.pages[at].reversed = s.pages[at].sort == sort && !s.pages[at].reversed
+    // a random order has no other way round, only another roll.
+    s.pages[at].reversed = s.pages[at].sort == sort && !s.pages[at].reversed && !(sort is .Random)
     s.pages[at].sort = sort
     s.remember_sort(at)
     s.replace_listing(at, 0)
 }
 
+priv fn Page.sort_key(p: Page) -> str { if p.kind is .Favorites { "favorites" } else if p.episodes { "${p.id}-episodes" } else { p.id.clone() } }
+
 /// Libraries keep their order for next time; the folders inside them don't.
 priv fn State.remember_sort(mut s: State, at: u64) {
-    if at != 1 || !(s.pages[at].kind is .Library) { return }
+    if at != 1 || !s.pages[at].has_filters() { return }
     let .Some((server, user)) = s.account() else { return }
-    let library = s.pages[at].id.clone()
+    let library = s.pages[at].sort_key()
     let sorts = s.saved.servers[server].users[user].sorts.clone().filter { x => x.library != library }
     sorts.push(LibrarySort { library, sort: s.pages[at].sort, reversed: s.pages[at].reversed })
     s.saved.servers[server].users[user].sorts = move sorts
@@ -114,22 +282,72 @@ pub fn State.sort_of(s: State, library: str) -> (Sort, bool) {
     (.Name, false)
 }
 
+/// What to sort by, the most important first. A name settles what is otherwise the same.
+priv fn sort_keys(page: Page) -> Vec<str> {
+    match page.sort {
+        .Name => if page.episodes { ["SeriesSortName", "SortName"] } else { ["SortName"] }
+        .Added => ["DateCreated", "SortName"]
+        .Updated => ["DateLastContentAdded", "SortName"]
+        .Released => ["ProductionYear", "PremiereDate", "SortName"]
+        .Rating => ["CommunityRating", "SortName"]
+        .Critics => ["CriticRating", "SortName"]
+        .Played => [if page.of == "tvshows" && !page.episodes { "SeriesDatePlayed" } else { "DatePlayed" }, "SortName"]
+        .Plays => ["PlayCount", "SortName"]
+        .Parental => ["OfficialRating", "SortName"]
+        .Runtime => ["Runtime", "SortName"]
+        .Folders => ["IsFolder", "SortName"]
+        .Random => ["Random"]
+    }
+}
+
 /// The part of a listing's address that says what to leave out, and in what order.
 pub fn listing_query(page: Page) -> str {
-    let by = match page.sort {
-        .Name => "SortName"
-        .Added => "DateCreated,SortName"
-        .Released => "PremiereDate,SortName"
-        .Rating => "CommunityRating,SortName"
+    let way = if page.ascending() { "Ascending" } else { "Descending" }
+    let keys = sort_keys(page)
+    let by: Vec<str> = []
+    let ways: Vec<str> = []
+    for i in 0..keys.len() {
+        by.push(keys[i].clone())
+        ways.push(if i > 0 && keys[i] == "SortName" && !page.episodes { "Ascending" } else { way.clone() })
     }
-    let out = "sortBy=$by&sortOrder=${if page.ascending() { "Ascending" } else { "Descending" }}"
-    match page.filter {
-        .All => {}
-        .Unplayed => out.push("&filters=IsUnplayed")
-        .Favorites => out.push("&filters=IsFavorite")
+    let out = "sortBy=${std.text.join(by, ",")}&sortOrder=${std.text.join(ways, ",")}"
+    let states = page.values(.Status)
+    if page.kind is .Favorites { states.push("IsFavorite") }
+    if !states.is_empty() { out.push("&filters=${std.text.join(states, ",")}") }
+    let discs: Vec<str> = []
+    for x in page.values(.Video) {
+        match x {
+            "sd" => out.push("&isHd=false")
+            "hd" => out.push("&isHd=true")
+            "is4K" | "is3D" => out.push("&$x=true")
+            _ => discs.push(x.clone())
+        }
     }
-    if !page.genre.is_empty() { out.push("&genres=${bloodfin.api.escape(page.genre)}") }
-    if page.year != 0 { out.push("&years=${page.year}") }
+    if !discs.is_empty() { out.push("&videoTypes=${std.text.join(discs, ",")}") }
+    for x in page.values(.Extras) { out.push("&$x=true") }
+    if page.episodes { out.push(episode_query(page)) }
+    let genres = page.values(.Genres)
+    if page.of == "genre" { genres = [page.genre.clone()] }
+    for (name, values, mark) in [
+        ("seriesStatus", page.values(.Airing), ","), ("genres", move genres, "|"), ("years", page.values(.Years), ","), ("officialRatings", page.values(.Ratings), "|")
+        ("tags", page.values(.Tags), "|"), ("studioIds", page.values(.Studios), ","), ("audioLanguages", page.values(.Audio), ","), ("subtitleLanguages", page.values(.Subtitles), ",")
+    ] {
+        if !values.is_empty() { out.push("&$name=${bloodfin.api.escape(std.text.join(values, mark))}") }
+    }
     if page.letter == "#" { out.push("&nameLessThan=A") } else if !page.letter.is_empty() { out.push("&nameStartsWith=${page.letter}") }
+    out
+}
+
+/// Episodes the server only knows of stay out unless they were asked for, as in Jellyfin's own app.
+priv fn episode_query(page: Page) -> str {
+    let (missing, unaired) = (page.has(.Episodes, "missing"), page.has(.Episodes, "unaired"))
+    let out = if missing && unaired { "&isMissing=true" } else if missing { "&isMissing=true&isUnaired=false" } else if unaired { "&isUnaired=true" } else { "&isMissing=false" }
+    if page.has(.Episodes, "special") { out.push("&parentIndexNumber=0") }
+    out
+}
+
+priv fn Page.values(p: Page, facet: Facet) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in p.picked { if x.facet == facet { out.push(x.value.clone()) } }
     out
 }
