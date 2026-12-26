@@ -65,7 +65,6 @@ priv fn State.enter_session(mut s: State) {
     s.saved.last_user = s.session.user.clone()
     s.push(.Save)
     s.go_home()
-    s.get(.Views, "/UserViews?userId=${s.session.user}")
 }
 
 /// Drops everything that belongs to the current account.
@@ -77,6 +76,7 @@ priv fn State.leave_session(mut s: State) {
     s.views = []
     s.views_loaded = false
     s.pages = []
+    s.marks = []
     s.menu = .None
     s.notice = ""
 }

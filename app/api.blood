@@ -1,7 +1,7 @@
 /// The parts of Jellyfin's HTTP API that BloodFin uses.
 namespace bloodfin.api
 
-pub const VERSION: str = "0.3.3"
+pub const VERSION: str = "0.3.4"
 pub const TICKS_PER_MS: i64 = 10_000
 
 @derive(std.Json)
@@ -313,9 +313,10 @@ pub fn Item.wide(i: Item) -> Option<ImageRef> {
 }
 
 /// What mpv can play, so the server only converts when `max_bitrate` demands it. An empty `version`
-/// lets the server choose.
-pub fn playback_request(version: str, max_bitrate: u64, start_ms: i64, audio: Option<i64>, subtitle: Option<i64>) -> str {
+/// lets the server choose, and `convert` rules out the file as it is.
+pub fn playback_request(version: str, convert: bool, max_bitrate: u64, start_ms: i64, audio: Option<i64>, subtitle: Option<i64>) -> str {
     let out = "{\"AutoOpenLiveStream\":true,\"StartTimeTicks\":${start_ms * TICKS_PER_MS},\"MaxStreamingBitrate\":$max_bitrate"
+    if convert { out.push(",\"EnableDirectPlay\":false,\"EnableDirectStream\":false") }
     if !version.is_empty() { out.push(",\"MediaSourceId\":${std.json.encode(version)}") }
     if audio is .Some(index) { out.push(",\"AudioStreamIndex\":$index") }
     if subtitle is .Some(index) { out.push(",\"SubtitleStreamIndex\":$index") }

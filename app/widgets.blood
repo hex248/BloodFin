@@ -127,6 +127,23 @@ pub fn chip(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) 
     v.describe(if on { ui.SELECTED } else { 0 }, label)
 }
 
+pub fn chip_width(mut v: ui.View<Msg>, label: str) -> f32 { v.measure_text(label, ui.Font.sized(13.0, MEDIUM)) + 28.0 }
+
+/// Breaks things side by side into lines no wider than `room`: where each line ends.
+pub fn line_ends(widths: Vec<f32>, gap: f32, room: f32) -> Vec<u64> {
+    let ends: Vec<u64> = []
+    let used: f32 = 0.0
+    for i in 0..widths.len() {
+        if used > 0.0 && used + gap + widths[i] > room {
+            ends.push(i)
+            used = 0.0
+        }
+        used += widths[i] + (if used > 0.0 { gap } else { 0.0 })
+    }
+    if !widths.is_empty() { ends.push(widths.len()) }
+    ends
+}
+
 /// A destination in the top bar.
 pub fn nav(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
     pressable(mut v, key, "", 0.0, label, .Hug, 36.0, Look {

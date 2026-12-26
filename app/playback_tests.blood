@@ -107,8 +107,25 @@ test "a show plays its next episode, and says so when there is none" {
     assert request(s, .PlayNextUp { play }).contains("/Shows/NextUp?userId=u1&seriesId=show&")
     answer(mut s, .PlayNextUp { play }, 200, "{\"Items\":[$EPISODE]}")
     assert s.play.item.id == "e2" && request(s, .Adjacent { play }).contains("adjacentTo=e2")
+    assert loads(s).is_empty() && !(s.play.status is .Failed)
+}
+
+test "a finished show starts over at its first season, and says so when it has no episodes" {
+    let s = signed_in()
+    tell(mut s, .Play { id: "show", from_start: false })
+    let play = s.play.serial
+    answer(mut s, .PlayItem { play }, 200, r#"{"Id":"show","Type":"Series"}"#)
     answer(mut s, .PlayNextUp { play }, 200, r#"{"Items":[]}"#)
+    assert request(s, .PlaySeasons { play }).contains("/Shows/show/Seasons?")
+    answer(mut s, .PlaySeasons { play }, 200, r#"{"Items":[{"Id":"specials","IndexNumber":0},{"Id":"one","IndexNumber":1}]}"#)
+    assert request(s, .PlayFirst { play }).contains("parentId=one&")
+    answer(mut s, .PlayFirst { play }, 200, "{\"Items\":[$EPISODE]}")
+    assert s.play.item.id == "e2" && !request(s, .PlaybackInfo { play }).is_empty()
+    answer(mut s, .PlayFirst { play }, 200, r#"{"Items":[]}"#)
     assert s.play.status is .Failed && !s.play.error.is_empty()
+    tell(mut s, .Play { id: "bare", from_start: false })
+    answer(mut s, .PlaySeasons { play: s.play.serial }, 200, r#"{"Items":[]}"#)
+    assert s.play.status is .Failed
 }
 
 test "playback that can't start explains itself and never reports" {
@@ -188,12 +205,32 @@ test "pausing is reported on the next tick and lets the screen sleep" {
     assert progresses(s) == 1 && request(s, .Ignore).contains(r#""IsPaused":true"#)
 }
 
-test "a player failure stops the report and shows an error once" {
+test "a converted stream that fails stops the report and shows an error once" {
     let s = signed_in()
-    watch(mut s, "m1", MOVIE, DIRECT)
+    watch(mut s, "m1", MOVIE, CONVERTED)
     read_player_at(mut s, .Failed, 0)
     read_player_at(mut s, .Failed, 0)
     assert s.play.status is .Failed && s.play.active && stops(s) == 1
+}
+
+test "a file that won't play is converted from the same place, once" {
+    let s = signed_in()
+    watch(mut s, "m1", MOVIE, DIRECT)
+    read_player_at(mut s, .Playing, 700_000)
+    s.out = []
+    read_player_at(mut s, .Failed, 0)
+    let play = s.play.serial
+    let sent = request(s, .PlaybackInfo { play })
+    assert s.play.status is .Loading && sent.contains(r#""EnableDirectPlay":false"#) && sent.contains(r#""StartTimeTicks":7000000000,"#)
+    // some servers offer the file again all the same.
+    answer(mut s, .PlaybackInfo { play }, 200, DIRECT)
+    assert loads(s) == "https://den/no @700000 " && s.play.transcoding
+    s.play.load += 1
+    read_player_at(mut s, .Failed, 0)
+    assert s.play.status is .Failed && stops(s) == 1 && asked(s, "/PlaybackInfo") == 1
+    // the next item gets its own chance.
+    tell(mut s, .Play { id: "m1", from_start: false })
+    assert !s.play.convert
 }
 
 test "the end of an episode starts the next from its beginning" {

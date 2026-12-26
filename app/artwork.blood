@@ -6,6 +6,9 @@ namespace bloodfin
 priv const KEEP: u64 = 200
 /// A picture drawn this recently is probably still on screen.
 priv const RECENT_DRAWS: u64 = 12
+/// How long to wait before asking again for a picture that didn't arrive. Doubles each time.
+pub const RETRY_MS: u64 = 4_000
+priv const MOST_DOUBLINGS: u64 = 6
 
 @derive(Copy, Eq) priv enum PictureState { Fetching, Ready, Failed }
 
@@ -13,6 +16,9 @@ priv struct Picture {
     state: PictureState = .Fetching
     image: ui.ImageId = ui.ImageId.none()
     drawn: u64 = 0
+    /// When to ask again for one that failed, or 0 for never.
+    again_ms: u64 = 0
+    failures: u64 = 0
 }
 
 /// A picture some view drew, or would have if it were here.
@@ -76,7 +82,7 @@ pub fn Gallery.draw(g: Gallery, mut v: ui.View<Msg>, key: str, url: str, w: f32,
 }
 
 /// Takes the pictures drawn since the last call and answers which of them to fetch.
-pub fn Gallery.take_missing(mut g: Gallery) -> Vec<Shown> {
+pub fn Gallery.take_missing(mut g: Gallery, now_ms: u64) -> Vec<Shown> {
     let shown = g.shown.with { mut list => std.mem.replace(mut list, []) }
     if shown.is_empty() { return [] }
     g.draws += 1
@@ -85,7 +91,10 @@ pub fn Gallery.take_missing(mut g: Gallery) -> Vec<Shown> {
         if g.pictures.lookup(x.url) is .Some(old) {
             let next = old
             next.drawn = g.draws
+            let again = old.state is .Failed && old.again_ms > 0 && now_ms >= old.again_ms
+            if again { next.state = .Fetching }
             g.pictures.insert(x.url.clone(), next)
+            if again { missing.push(move x) }
         } else {
             g.pictures.insert(x.url.clone(), Picture { drawn: g.draws })
             missing.push(move x)
@@ -94,19 +103,38 @@ pub fn Gallery.take_missing(mut g: Gallery) -> Vec<Shown> {
     missing
 }
 
-pub fn Gallery.fail(mut g: Gallery, url: str) {
+/// The server has no such picture, or it can't be read, so asking again won't help.
+pub fn Gallery.give_up(mut g: Gallery, url: str) {
     g.pictures.insert(url.clone(), Picture { state: .Failed, drawn: g.draws })
 }
+
+/// The picture didn't arrive this time.
+pub fn Gallery.fail(mut g: Gallery, url: str, now_ms: u64) {
+    let old = g.pictures.lookup(url) ?? Picture { drawn: g.draws }
+    let wait = RETRY_MS << std.num.min(old.failures, MOST_DOUBLINGS)
+    g.pictures.insert(url.clone(), Picture { state: .Failed, drawn: old.drawn, again_ms: now_ms + wait, failures: old.failures + 1 })
+}
+
+/// Whether the last page drawn is waiting to ask for a picture again.
+pub fn Gallery.is_waiting(g: Gallery) -> bool {
+    for url in g.pictures.keys_view() {
+        if g.pictures.lookup(url) is .Some(x) && x.state is .Failed && x.again_ms > 0 && x.drawn == g.draws { return true }
+    }
+    false
+}
+
+/// Whether a request that failed with `status` may work later: the server was away, busy or broken.
+pub fn worth_retrying(status: i64) -> bool { status < 0 || status == 408 || status == 429 || status >= 500 }
 
 /// Uploads a decoded picture, making room for it first.
 pub fn Gallery.put(mut g: Gallery, mut window: ui.Window, picture: Decoded) needs { ui.WindowHost } {
     if picture.pixels.is_empty() {
-        g.fail(picture.url)
+        g.give_up(picture.url)
         return
     }
     g.make_room(mut window)
     let image = window.upload_image(picture.pixels, picture.w.to_u64(), picture.h.to_u64())
-    if image.is_none() { g.fail(picture.url) } else {
+    if image.is_none() { g.give_up(picture.url) } else {
         g.pictures.insert(picture.url.clone(), Picture { state: .Ready, image, drawn: g.draws })
     }
 }

@@ -50,8 +50,13 @@ pub fn State.open_simple(mut s: State, kind: PageKind, title: str) {
 }
 
 pub fn State.open_item(mut s: State, id: str, name: str, kind: str) {
-    if kind == "CollectionFolder" || kind == "UserView" || kind == "Folder" {
+    if kind == "CollectionFolder" || kind == "UserView" {
         s.open_library(id, name, "")
+        return
+    }
+    if kind == "Folder" {
+        // on top of the folder it is in, so going back leads there.
+        s.open_page(Page { serial: 0, kind: .Library, title: name.clone(), id: id.clone() })
         return
     }
     s.open_page(Page { serial: 0, kind: .Detail, title: name.clone(), id: id.clone() })
@@ -73,13 +78,14 @@ pub fn State.load_page(mut s: State, at: u64) {
             let query = s.pages[at].query.trim()
             if query.is_empty() {
                 s.pages[at].items = []
+                s.pages[at].total = 0
                 s.pages[at].loading = false
                 return
             }
             s.pages[at].loading = true
-            s.get(.PageItems { page }, "/Items?userId=$user&recursive=true&limit=$PAGE_SIZE&searchTerm=${bloodfin.api.escape(query)}&includeItemTypes=Movie,Series,Episode,BoxSet,Playlist,Video&$CARD_FIELDS")
+            s.get(.PageItems { page }, "/Items?userId=$user&recursive=true&startIndex=${s.pages[at].start}&limit=$PAGE_SIZE&searchTerm=${bloodfin.api.escape(query)}&includeItemTypes=Movie,Series,Episode,BoxSet,Playlist,Video&$CARD_FIELDS")
         }
-        .Favorites => s.get(.PageItems { page }, "/Items?userId=$user&recursive=true&limit=$PAGE_SIZE&filters=IsFavorite&sortBy=SortName&includeItemTypes=Movie,Series,Episode,BoxSet,Playlist,Video&$CARD_FIELDS")
+        .Favorites => s.get(.PageItems { page }, "/Items?userId=$user&recursive=true&startIndex=${s.pages[at].start}&limit=$PAGE_SIZE&filters=IsFavorite&sortBy=SortName&includeItemTypes=Movie,Series,Episode,BoxSet,Playlist,Video&$CARD_FIELDS")
         .Detail => s.get(.Detail { page }, "/Items/$id?userId=$user")
         .Settings => { s.pages[at].loading = false }
     }
@@ -117,7 +123,8 @@ priv fn State.load_home(mut s: State, at: u64) {
     }
     s.get(.Row { page, row: 0 }, "/UserItems/Resume?userId=$user&limit=20&mediaTypes=Video&fields=Overview&$CARD_FIELDS")
     s.get(.Row { page, row: 1 }, "/Shows/NextUp?userId=$user&limit=24&enableResumable=false&fields=Overview&$CARD_FIELDS")
-    s.load_latest(at)
+    // without the libraries, which the server may have failed to list, there is nothing to ask the latest of.
+    if s.views_loaded { s.load_latest(at) } else { s.get(.Views, "/UserViews?userId=$user") }
 }
 
 /// One row of new arrivals for each film and show library.
@@ -177,6 +184,7 @@ pub fn State.search(mut s: State, text: str) {
     let at = s.pages.len() - 1
     if !(s.pages[at].kind is .Search) { return }
     s.pages[at].query = text.clone()
+    s.pages[at].start = 0
     // a new serial leaves the answers to earlier keystrokes without a page.
     s.serial += 1
     s.pages[at].serial = s.serial
@@ -201,16 +209,67 @@ priv fn State.load_episodes(mut s: State, at: u64) {
 // marking
 
 pub fn State.set_favorite(mut s: State, id: str, on: bool) {
-    s.send(.Ignore, if on { "POST" } else { "DELETE" }, "/UserFavoriteItems/$id?userId=${s.session.user}", "")
-    s.edit_user_data(id) { mut d => d.is_favorite = on }
+    s.mark(id, .Favorite, on)
 }
 
 pub fn State.set_played(mut s: State, id: str, on: bool) {
-    s.send(.Ignore, if on { "POST" } else { "DELETE" }, "/UserPlayedItems/$id?userId=${s.session.user}", "")
+    s.mark(id, .Played, on)
+}
+
+priv fn State.mark(mut s: State, id: str, kind: MarkKind, on: bool) {
+    s.serial += 1
+    let list = match kind { .Favorite => "UserFavoriteItems", .Played => "UserPlayedItems" }
+    s.send(.Marked { mark: s.serial }, if on { "POST" } else { "DELETE" }, "/$list/$id?userId=${s.session.user}", "")
+    s.marks.push(Mark { serial: s.serial, id: id.clone(), kind, on, before: s.user_data(id) })
     s.edit_user_data(id) { mut d =>
-        d.played = on
-        d.playback_position_ticks = 0
+        match kind {
+            .Favorite => { d.is_favorite = on }
+            .Played => {
+                d.played = on
+                d.playback_position_ticks = 0
+            }
+        }
     }
+}
+
+priv fn State.on_marked(mut s: State, serial: u64, status: i64) {
+    let done: Option<Mark> = .None
+    let rest: Vec<Mark> = []
+    for x in s.marks { if x.serial == serial { done = .Some(x.clone()) } else { rest.push(x.clone()) } }
+    s.marks = move rest
+    let .Some(mark) = done else { return }
+    if status >= 200 && status < 300 { return }
+    let what = match (mark.kind, mark.on) {
+        (.Favorite, true) => "add this to your favorites"
+        (.Favorite, false) => "remove this from your favorites"
+        (.Played, true) => "mark this as watched"
+        (.Played, false) => "mark this as unwatched"
+    }
+    s.notify("Couldn't $what. ${failure_text(status)}")
+    // a later change of the same thing is still on its way, and has to go back further if it fails too.
+    for i in 0..s.marks.len() {
+        if s.marks[i].id == mark.id && s.marks[i].kind == mark.kind {
+            s.marks[i].before = mark.before.clone()
+            return
+        }
+    }
+    s.edit_user_data(mark.id) { mut d =>
+        match mark.kind {
+            .Favorite => { d.is_favorite = mark.before.is_favorite }
+            .Played => {
+                d.played = mark.before.played
+                d.playback_position_ticks = mark.before.playback_position_ticks
+            }
+        }
+    }
+}
+
+/// What the open page says about an item.
+priv fn State.user_data(s: State, id: str) -> bloodfin.api.UserData {
+    let at = s.pages.len() - 1
+    if s.pages[at].item is .Some(item) && item.id == id { return item.user_data.clone() ?? bloodfin.api.UserData {} }
+    for item in s.pages[at].items { if item.id == id { return item.user_data.clone() ?? bloodfin.api.UserData {} } }
+    bloodfin.api.UserData {}
 }
 
 /// Shows a change right away on the open page; the server has the last word on the next load.
@@ -241,6 +300,10 @@ pub fn State.on_page_answer(mut s: State, tag: Tag, status: i64, body: [u8]) -> 
             s.on_views(status, body)
             return true
         }
+        .Marked { mark } => {
+            s.on_marked(mark, status)
+            return true
+        }
         .Row { page, .. } | .PageItems { page } | .Detail { page } | .Seasons { page } | .Episodes { page, .. } | .Similar { page } => page
         _ => return false
     }
@@ -266,6 +329,11 @@ pub fn State.on_page_answer(mut s: State, tag: Tag, status: i64, body: [u8]) -> 
             if tag is .Episodes { season, .. } && (season >= s.pages[at].seasons.len() || s.pages[at].seasons[season].id != s.pages[at].season) { return true }
             let answer = read_items(body)
             s.pages[at].total = std.num.max(answer.total_record_count, 0).to_u64()
+            // what was on the last page can be gone by the time it is loaded again.
+            if answer.items.is_empty() && s.pages[at].start > 0 && s.pages[at].total <= s.pages[at].start {
+                s.replace_listing(at, std.num.max(s.pages[at].total, 1) - 1 - (std.num.max(s.pages[at].total, 1) - 1) % PAGE_SIZE)
+                return true
+            }
             s.pages[at].items = if s.pages[at].kind is .Search { episodes_last(answer.items) } else { move answer.items }
             s.pages[at].loading = false
         }
@@ -309,6 +377,7 @@ priv fn first_unfinished(seasons: Vec<bloodfin.api.Item>) -> str {
 priv fn State.on_views(mut s: State, status: i64, body: [u8]) {
     if status != 200 {
         s.notify(failure_text(status))
+        for at in 0..s.pages.len() { if s.pages[at].kind is .Home { s.pages[at].error = failure_text(status) } }
         return
     }
     s.views = read_items(body).items.filter { view => is_video_library(view) }

@@ -57,7 +57,7 @@ priv const START_OVER: i64 = -1
 /// Asks the server how to stream the current item from `position_ms`.
 priv fn State.request_stream(mut s: State) {
     let limit = if s.saved.settings.max_mbps == 0 { ORIGINAL_BITRATE } else { s.saved.settings.max_mbps * 1_000_000 }
-    let body = bloodfin.api.playback_request(s.play.version, limit, s.play.position_ms, s.play.audio, s.play.subtitle)
+    let body = bloodfin.api.playback_request(s.play.version, s.play.convert, limit, s.play.position_ms, s.play.audio, s.play.subtitle)
     s.play.status = .Loading
     // the old stream may play on until the new one arrives, but its news no longer counts.
     s.play.load = 0
@@ -67,7 +67,7 @@ priv fn State.request_stream(mut s: State) {
 /// Answers about playback. False when `tag` is for someone else.
 pub fn State.on_play_answer(mut s: State, tag: Tag, status: i64, body: [u8]) -> bool {
     let serial = match tag {
-        .PlayItem { play } | .PlayNextUp { play } | .PlaybackInfo { play } | .Segments { play } | .VersionItem { play } | .Adjacent { play } => play
+        .PlayItem { play } | .PlayNextUp { play } | .PlaySeasons { play } | .PlayFirst { play } | .PlaybackInfo { play } | .Segments { play } | .VersionItem { play } | .Adjacent { play } => play
         _ => return false
     }
     if !s.play.active || s.play.serial != serial { return true }
@@ -97,7 +97,16 @@ pub fn State.on_play_answer(mut s: State, tag: Tag, status: i64, body: [u8]) -> 
         }
         .PlayNextUp { .. } => {
             let items = read_items(body).items
-            if items.is_empty() { s.fail_playback("There are no episodes to play here.") } else { s.on_play_item(items[0].clone()) }
+            // a show watched to the end has no next episode, so it starts over.
+            if items.is_empty() { s.get(.PlaySeasons { play: serial }, "/Shows/${s.play.item.id}/Seasons?userId=${s.session.user}") } else { s.on_play_item(items[0].clone()) }
+        }
+        .PlaySeasons { .. } => {
+            let season = first_season(read_items(body).items)
+            if season.is_empty() { s.fail_playback(NO_EPISODES) } else { s.play_first(season) }
+        }
+        .PlayFirst { .. } => {
+            let items = read_items(body).items
+            if items.is_empty() { s.fail_playback(NO_EPISODES) } else { s.on_play_item(items[0].clone()) }
         }
         .PlaybackInfo { .. } => {
             if bloodfin.api.parse<bloodfin.api.PlaybackInfo>(body) is .Some(info) { s.on_stream(info) } else {
@@ -109,16 +118,29 @@ pub fn State.on_play_answer(mut s: State, tag: Tag, status: i64, body: [u8]) -> 
     true
 }
 
+priv const NO_EPISODES: str = "There are no episodes to play here."
+
+/// Where a show begins: its first season, or its specials if it has nothing else.
+priv fn first_season(seasons: Vec<bloodfin.api.Item>) -> str {
+    for season in seasons { if (season.index_number ?? 1) > 0 { return season.id.clone() } }
+    if seasons.is_empty() { "" } else { seasons[0].id.clone() }
+}
+
+priv fn State.play_first(mut s: State, season: str) {
+    s.get(.PlayFirst { play: s.play.serial }, "/Items?userId=${s.session.user}&parentId=$season&limit=1&sortBy=IndexNumber&isMissing=false")
+}
+
 priv fn State.on_play_item(mut s: State, move item: bloodfin.api.Item) {
     let play = s.play.serial
     let user = s.session.user.clone()
     match item.kind.clone() ?? "" {
         "Series" => {
             s.get(.PlayNextUp { play }, "/Shows/NextUp?userId=$user&seriesId=${item.id}&limit=1&enableResumable=true")
+            s.play.item = move item
             return
         }
         "Season" => {
-            s.get(.PlayNextUp { play }, "/Items?userId=$user&parentId=${item.id}&limit=1&sortBy=IndexNumber")
+            s.play_first(item.id)
             return
         }
         _ => {}
@@ -161,7 +183,7 @@ priv fn State.on_stream(mut s: State, info: bloodfin.api.PlaybackInfo) {
     if s.play.subtitle is .None { s.play.subtitle = .Some(source.default_subtitle_stream_index ?? -1) }
     let base = s.session.url.clone()
     let url = ""
-    if source.supports_direct_play {
+    if source.supports_direct_play && !s.play.convert {
         s.play.transcoding = false
         url = "$base/Videos/${s.play.item.id}/stream?static=true&mediaSourceId=${source.id.clone() ?? ""}&playSessionId=${s.play.session}&tag=${source.etag.clone() ?? ""}"
     } else if source.transcoding_url is .Some(path) {
@@ -261,6 +283,7 @@ pub fn State.pick_version(mut s: State, id: str) {
     s.play.skipped = []
     s.play.chapters = []
     s.play.no_thumbnails = false
+    s.play.convert = false
     if s.play.subtitle_delay_ms != 0 { s.delay_subtitles(-s.play.subtitle_delay_ms) }
     s.request_stream()
     s.get(.Segments { play }, "/MediaSegments/${bloodfin.api.escape(id)}")
@@ -506,7 +529,11 @@ pub fn State.on_player(mut s: State, r: PlayerReading) {
         s.skip_automatically()
     }
     if r.status is .Failed && !(was is .Failed) {
-        s.fail_playback("This couldn't be played.")
+        if s.play.transcoding || s.play.convert { s.fail_playback("This couldn't be played.") } else {
+            s.play.convert = true
+            s.notify("This file didn't play, so the server is converting it.")
+            s.request_stream()
+        }
     }
     if r.status is .Ended && !(was is .Ended) {
         s.play.position_ms = s.play.duration_ms

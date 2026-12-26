@@ -465,7 +465,7 @@ priv fn draw_listing(s: State, page: Page, g: Gallery, mut v: ui.View<Msg>) {
                 draw_empty(if page.kind is .Favorites { "Mark something as a favorite and it will show up here." } else { "Nothing matches." }, mut v)
             }
         } else { draw_grid(s, page, g, false, mut v) }
-        if page.kind is .Library && page.total > PAGE_SIZE {
+        if page.total > PAGE_SIZE && page.error.is_empty() {
             v.row("pages", ui.Box { gap: 14.0, align: .Center, justify: .Center }) { mut v =>
                 if page.start > 0 { push_button(mut v, "less", "Previous", .Plain, .Turn { by: -1 }) }
                 words(mut v, "where", "Page ${page.start / PAGE_SIZE + 1} of ${(page.total + PAGE_SIZE - 1) / PAGE_SIZE}", ink(14.0, MEDIUM, MUTED))
@@ -573,8 +573,19 @@ priv fn names(people: Vec<bloodfin.api.Person>, kind: str, most: u64) -> str {
 priv fn draw_seasons(s: State, page: Page, g: Gallery, mut v: ui.View<Msg>) {
     let w = v.width() - GUTTER * 2.0
     v.col("seasons", ui.Box { gap: 16.0, pad: ui.Insets { left: GUTTER, right: GUTTER } }) { mut v =>
-        v.row("tabs", ui.Box { gap: 8.0 }) { mut v =>
-            for season in page.seasons { chip(mut v, season.id, season.title(), season.id == page.season, .PickSeason { id: season.id.clone() }) }
+        let widths: Vec<f32> = []
+        for season in page.seasons { widths.push(chip_width(mut v, season.title())) }
+        let from: u64 = 0
+        v.col("tabs", ui.Box { gap: 8.0 }) { mut v =>
+            for end in line_ends(widths, 8.0, w) {
+                v.row_at("line", from, ui.Box { gap: 8.0 }) { mut v =>
+                    for i in from..end {
+                        let season = page.seasons[i].clone()
+                        chip(mut v, season.id, season.title(), season.id == page.season, .PickSeason { id: season.id.clone() })
+                    }
+                }
+                from = end
+            }
         }
         v.col("episodes", ui.Box { gap: 6.0 }) { mut v =>
             for episode in page.items { draw_episode(s, episode, g, w, mut v) }
