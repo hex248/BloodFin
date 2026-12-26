@@ -68,6 +68,11 @@ pub fn State.open_show(mut s: State, id: str, name: str, season: str) {
     s.open_page(Page { serial: 0, kind: .Detail, title: name.clone(), id: id.clone(), season: season.clone() })
 }
 
+/// Opens everything of one genre, whichever library it is in.
+pub fn State.open_genre(mut s: State, genre: str) {
+    s.open_page(Page { serial: 0, kind: .Library, title: genre.clone(), of: "genre", genre: genre.clone() })
+}
+
 pub fn State.reload(mut s: State) {
     if !s.pages.is_empty() { s.load_page(s.pages.len() - 1) }
 }
@@ -103,9 +108,11 @@ priv fn library_path(page: Page, user: str) -> str {
         "tvshows" => ("Series", true)
         "boxsets" => ("BoxSet", true)
         "playlists" => ("Playlist", true)
+        "genre" => ("Movie,Series", true)
         _ => ("", false)
     }
-    let path = "/Items?userId=$user&parentId=${page.id}&startIndex=${page.start}&limit=$PAGE_SIZE&${listing_query(page)}&$CARD_FIELDS"
+    let within = if page.id.is_empty() { "" } else { "&parentId=${page.id}" }
+    let path = "/Items?userId=$user$within&startIndex=${page.start}&limit=$PAGE_SIZE&${listing_query(page)}&$CARD_FIELDS"
     if recursive { path.push("&recursive=true&includeItemTypes=$types") }
     path
 }
@@ -391,6 +398,12 @@ priv fn State.on_detail(mut s: State, at: u64, body: [u8]) {
     match item.kind.clone() ?? "" {
         "Series" => s.get(.Seasons { page }, "/Shows/$id/Seasons?userId=$user&$CARD_FIELDS")
         "BoxSet" => s.get(.PageItems { page }, "/Items?userId=$user&parentId=$id&sortBy=PremiereDate,SortName&$CARD_FIELDS")
+        "Person" => {
+            s.get(.PageItems { page }, "/Items?userId=$user&personIds=$id&recursive=true&includeItemTypes=Movie,Series&sortBy=PremiereDate,SortName&sortOrder=Descending&$CARD_FIELDS")
+            // guest parts belong to single episodes.
+            if s.pages[at].rows.is_empty() { s.pages[at].rows = [Row { title: "Episodes", wide: true }] }
+            s.get(.Row { page, row: 0 }, "/Items?userId=$user&personIds=$id&recursive=true&includeItemTypes=Episode&sortBy=PremiereDate,SortName&sortOrder=Descending&limit=50&$CARD_FIELDS")
+        }
         "Playlist" => {
             s.get(.PageItems { page }, "/Playlists/$id/Items?userId=$user&$CARD_FIELDS")
             // its owner can delete it, but others may have been let in to change it.
@@ -398,7 +411,7 @@ priv fn State.on_detail(mut s: State, at: u64, body: [u8]) {
         }
         _ => {}
     }
-    if s.pages[at].rows.is_empty() && !(item.is("BoxSet") || item.is("Playlist") || item.is("Episode")) {
+    if s.pages[at].rows.is_empty() && !(item.is("BoxSet") || item.is("Playlist") || item.is("Episode") || item.is("Person")) {
         s.get(.Similar { page }, "/Items/$id/Similar?userId=$user&limit=20&$CARD_FIELDS")
     }
     s.pages[at].title = item.title()

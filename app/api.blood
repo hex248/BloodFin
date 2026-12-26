@@ -1,7 +1,7 @@
 /// The parts of Jellyfin's HTTP API that BloodFin uses.
 namespace bloodfin.api
 
-pub const VERSION: str = "0.7.0"
+pub const VERSION: str = "0.8.0"
 pub const TICKS_PER_MS: i64 = 10_000
 
 @derive(std.Json)
@@ -66,6 +66,7 @@ pub struct UserData {
 @derive(std.Json)
 @std.Json(rename_all: "PascalCase")
 pub struct Person {
+    pub id: Option<str> = .None
     pub name: Option<str> = .None
     @std.Json(rename: "Type") pub kind: Option<str> = .None
 }

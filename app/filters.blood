@@ -11,6 +11,7 @@ pub struct LibrarySort {
 
 /// Whether films and shows can be told apart by genre and year here.
 pub fn Page.has_genres(p: Page) -> bool { p.kind is .Library && (p.of is "movies" | "tvshows" | "boxsets") }
+pub fn Page.has_years(p: Page) -> bool { p.has_genres() || (p.kind is .Library && p.of == "genre") }
 
 /// Whether the first thing listed is the lowest: A, the oldest or the worst.
 pub fn Page.ascending(p: Page) -> bool { (p.sort is .Name) != p.reversed }
@@ -25,12 +26,18 @@ priv fn State.load_choices(mut s: State) {
     let at = s.pages.len() - 1
     if !(s.pages[at].choices is .Unknown) { return }
     s.pages[at].choices = .Loading
+    let page = s.pages[at].serial
+    if s.pages[at].of == "genre" {
+        // the server only lists the filters of one library at a time.
+        s.get(.Choices { page }, "/Years?userId=${s.session.user}&recursive=true&includeItemTypes=Movie,Series&enableImages=false&enableUserData=false")
+        return
+    }
     let types = match s.pages[at].of { "movies" => "Movie", "tvshows" => "Series", _ => "BoxSet" }
-    s.get(.Choices { page: s.pages[at].serial }, "/Items/Filters?userId=${s.session.user}&parentId=${s.pages[at].id}&includeItemTypes=$types")
+    s.get(.Choices { page }, "/Items/Filters?userId=${s.session.user}&parentId=${s.pages[at].id}&includeItemTypes=$types")
 }
 
 pub fn State.on_choices(mut s: State, at: u64, status: i64, body: [u8]) {
-    let answer: Option<bloodfin.api.Filters> = if status == 200 { bloodfin.api.parse<bloodfin.api.Filters>(body) } else { .None }
+    let answer: Option<bloodfin.api.Filters> = if status != 200 { .None } else if s.pages[at].of == "genre" { .Some(years_listed(body)) } else { bloodfin.api.parse<bloodfin.api.Filters>(body) }
     let .Some(found) = answer else {
         // asked for again the next time the menu opens.
         s.pages[at].choices = .Unknown
@@ -42,6 +49,17 @@ pub fn State.on_choices(mut s: State, at: u64, status: i64, body: [u8]) {
     s.pages[at].years = []
     for i in 0..found.years.len() { s.pages[at].years.push(found.years[found.years.len() - 1 - i]) }
     s.pages[at].choices = .Known
+}
+
+/// The years there are, oldest first, from a list with an item for each.
+priv fn years_listed(body: [u8]) -> bloodfin.api.Filters {
+    let years: Vec<i64> = []
+    for x in read_items(body).items {
+        let year = (x.name.clone() ?? "").parse_i64() ?? 0
+        if year > 0 { years.push(year) }
+    }
+    years.sort()
+    bloodfin.api.Filters { years }
 }
 
 pub fn State.pick_genre(mut s: State, genre: str) {

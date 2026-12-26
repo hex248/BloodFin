@@ -472,6 +472,7 @@ priv fn hero_facts(item: bloodfin.api.Item) -> str {
 }
 
 pub fn facts(item: bloodfin.api.Item) -> str {
+    if item.is("Person") { return if item.production_year is .Some(year) { "Born $year" } else { "" } }
     let parts: Vec<str> = []
     if item.production_year is .Some(year) { parts.push("$year") }
     if item.official_rating is .Some(rating) { parts.push(rating.clone()) }
@@ -564,6 +565,7 @@ priv fn draw_detail(s: State, page: Page, g: Gallery, mut v: ui.View<Msg>) {
             }
             if item.is("Series") { draw_seasons(s, page, g, mut v) } else if !page.items.is_empty() {
                 v.col("contents", ui.Box { gap: 18.0, pad: ui.Insets { left: GUTTER, right: GUTTER } }) { mut v =>
+                    if item.is("Person") { words(mut v, "known", "Films and shows", ink(19.0, SEMIBOLD, TEXT)) }
                     if page.edit.on && page.items.len() > 1 { words(mut v, "hint", arrange_hint(page), ink(14.0, MEDIUM, MUTED)) }
                     draw_grid(s, page, g, if page.edit.on { .Arrange } else if item.is("Playlist") { .PlayFrom } else { .Open }, mut v)
                 }
@@ -585,6 +587,24 @@ priv fn draw_about(s: State, page: Page, item: bloodfin.api.Item, w: f32, mut v:
     v.text_box("title", item.title(), .Fixed(w), .Hug, title)
     let line_of_facts = if item.is("Episode") { "${item.episode_code()}   ·   ${facts(item)}" } else { facts(item) }
     if !line_of_facts.is_empty() { words(mut v, "facts", line_of_facts, ink(14.5, MEDIUM, MUTED)) }
+    if !item.is("Person") { draw_actions(page, item, mut v) }
+    if item.overview is .Some(text) { paragraph(mut v, "overview", text, w, 7, ui.Style { ..ink(15.0, REGULAR, TEXT) }) }
+    credit(mut v, "genres", "Genres", genre_names(item), w)
+    let people = item.people.clone() ?? []
+    credit(mut v, "directors", "Director", people_named(people, ["Director"], 3), w)
+    credit(mut v, "cast", "Cast", people_named(people, ["Actor", "GuestStar"], 12), w)
+}
+
+priv fn credit(mut v: ui.View<Msg>, key: str, label: str, names: Vec<Name>, w: f32) {
+    if names.is_empty() { return }
+    v.row(key, ui.Box { gap: 0.0 }) { mut v =>
+        line(mut v, "label", label, 90.0, ink(13.5, MEDIUM, FAINT))
+        name_list(mut v, "names", names, w - 90.0)
+    }
+}
+
+/// What can be done with an item: play it, mark it, or add it to a playlist.
+priv fn draw_actions(page: Page, item: bloodfin.api.Item, mut v: ui.View<Msg>) {
     v.row("actions", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
         if item.is("BoxSet") || item.is("Playlist") {
             if !page.items.is_empty() { icon_label_button(mut v, "play", bloodfin.icon.PLAY, "Play all", .Primary, .PlayAll { from: 0 }) }
@@ -599,28 +619,27 @@ priv fn draw_about(s: State, page: Page, item: bloodfin.api.Item, w: f32, mut v:
         if can_add(item) { icon_button(mut v, "add", bloodfin.icon.LIST_PLUS, "Add to a playlist", 40.0, false, .ChoosePlaylist { id: item.id.clone(), name: item.title() }) }
         if page.can_edit { push_button(mut v, "edit", "Edit", .Plain, .EditPlaylist) }
     }
-    if item.overview is .Some(text) { paragraph(mut v, "overview", text, w, 7, ui.Style { ..ink(15.0, REGULAR, TEXT) }) }
-    if item.genres is .Some(genres) && !genres.is_empty() { credit(mut v, "genres", "Genres", std.text.join(genres, ", "), w) }
-    let people = item.people.clone() ?? []
-    let directors = names(people, "Director", 3)
-    if !directors.is_empty() { credit(mut v, "directors", "Director", directors, w) }
-    let cast = names(people, "Actor", 6)
-    if !cast.is_empty() { credit(mut v, "cast", "Cast", cast, w) }
 }
 
-priv fn credit(mut v: ui.View<Msg>, key: str, label: str, text: str, w: f32) {
-    v.row(key, ui.Box { gap: 0.0 }) { mut v =>
-        line(mut v, "label", label, 90.0, ink(13.5, MEDIUM, FAINT))
-        paragraph(mut v, "text", text, w - 90.0, 2, ink(13.5, REGULAR, MUTED))
-    }
+pub fn genre_names(item: bloodfin.api.Item) -> Vec<Name> {
+    let list: Vec<Name> = []
+    for genre in item.genres.clone() ?? [] { list.push(Name { text: genre.clone(), open: .OpenGenre { genre: genre.clone() } }) }
+    list
 }
 
-priv fn names(people: Vec<bloodfin.api.Person>, kind: str, most: u64) -> str {
-    let list: Vec<str> = []
-    for p in people {
-        if list.len() < most && (p.kind.clone() ?? "") == kind && p.name is .Some(name) { list.push(name.clone()) }
+/// The first `most` people with one of these parts, each leading to their own page.
+pub fn people_named(people: Vec<bloodfin.api.Person>, parts: Vec<str>, most: u64) -> Vec<Name> {
+    let list: Vec<Name> = []
+    for part in parts {
+        for p in people {
+            if list.len() >= most || (p.kind.clone() ?? "") != part { continue }
+            let .Some(name) = p.name.clone() else { continue }
+            let id = p.id.clone() ?? ""
+            let open: Msg = if id.is_empty() { .None } else { .OpenItem { id, name: name.clone(), kind: "Person" } }
+            list.push(Name { text: name, open })
+        }
     }
-    std.text.join(list, ", ")
+    list
 }
 
 priv fn draw_seasons(s: State, page: Page, g: Gallery, mut v: ui.View<Msg>) {

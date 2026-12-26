@@ -84,3 +84,24 @@ test "filters the server failed to list can be asked for again" {
     tell(mut s, .ToggleMenu { menu: .Genres })
     assert asked(s, "/Items/Filters") == 2
 }
+
+test "a genre lists films and shows from every library, and can be narrowed down" {
+    let s = signed_in()
+    tell(mut s, .OpenItem { id: "m", name: "M", kind: "Movie" })
+    s.out = []
+    tell(mut s, .OpenGenre { genre: "Action & Adventure" })
+    let sent = listing(s)
+    assert sent.contains("&genres=Action%20%26%20Adventure") && sent.contains("&recursive=true&includeItemTypes=Movie,Series") && !sent.contains("parentId")
+    let page = s.serial
+    tell(mut s, .ToggleMenu { menu: .Years })
+    assert request(s, .Choices { page }).contains("/Years?userId=u1")
+    answer(mut s, .Choices { page }, 200, r#"{"Items":[{"Name":"2001"},{"Name":"1985"},{"Name":"Unknown"},{"Name":"2010"}],"TotalRecordCount":4}"#)
+    assert s.pages[2].years == [2010, 2001, 1985]
+    tell(mut s, .PickYear { year: 1985 })
+    assert listing(s).contains("&genres=Action") && listing(s).contains("&years=1985")
+    // its order isn't a library's to remember.
+    tell(mut s, .SortBy { sort: .Rating })
+    assert s.saved.servers[0].users[0].sorts.is_empty()
+    tell(mut s, .GoBack)
+    assert s.pages.len() == 2 && s.pages[1].title == "M"
+}

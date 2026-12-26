@@ -181,6 +181,39 @@ pub fn link(mut v: ui.View<Msg>, key: str, label: str, width: f32, move msg: Msg
     }
 }
 
+/// One of several names on a line, each leading somewhere of its own. Nowhere to go makes it plain text.
+pub struct Name { pub text: str, pub open: Msg = .None }
+
+/// Names with commas between them, on as many lines as they need.
+pub fn name_list(mut v: ui.View<Msg>, key: str, names: Vec<Name>, room: f32) {
+    let font = ui.Font.sized(13.5, REGULAR)
+    let shown: Vec<str> = []
+    let widths: Vec<f32> = []
+    for i in 0..names.len() {
+        let text = fit(mut v, if i + 1 < names.len() { "${names[i].text}," } else { names[i].text.clone() }, font, room)
+        widths.push(v.measure_text(text, font))
+        shown.push(text)
+    }
+    let from: u64 = 0
+    v.col(key, ui.Box { w: .Fixed(room), gap: 3.0 }) { mut v =>
+        for end in line_ends(widths, 5.0, room) {
+            v.row_at("line", from, ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
+                for i in from..end {
+                    if names[i].open is .None { words(mut v, "n$i", shown[i], ink(13.5, REGULAR, MUTED)) } else {
+                        let style = v.style(clickable())
+                        v.row_at("name", i, ui.Box { w: .Hug, style }) { mut v =>
+                            v.on_click(names[i].open.clone())
+                            words(mut v, "text", shown[i], ui.Style { hover_color: .Some(rgb(TEXT)), inherit_hover: true, ..ink(13.5, REGULAR, MUTED) })
+                        }
+                        v.describe(0, names[i].text)
+                    }
+                }
+            }
+            from = end
+        }
+    }
+}
+
 /// The skip button, bright enough to find over any picture.
 pub fn bright_button(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
     pressable(mut v, key, "", 0.0, label, .Hug, 46.0, Look {

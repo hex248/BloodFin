@@ -9,6 +9,7 @@ pub enum Msg {
     OpenLibrary { id: str, name: str, kind: str }
     OpenItem { id: str, name: str, kind: str }
     OpenShow { id: str, name: str, season: str }
+    OpenGenre { genre: str }
     OpenSearch
     OpenFavorites
     OpenSettings
@@ -202,7 +203,7 @@ pub struct Page {
     pub kind: PageKind
     pub title: str
     pub id: str = ""
-    /// The library's collection type.
+    /// The library's collection type, or "genre" for one genre out of every library.
     pub of: str = ""
     pub loading: bool = true
     pub error: str = ""
