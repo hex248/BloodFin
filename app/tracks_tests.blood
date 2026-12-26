@@ -1,0 +1,160 @@
+/// Choosing tracks once, and getting the same ones in the next episode.
+namespace bloodfin
+
+priv fn tracks(json: str) -> Vec<bloodfin.api.Stream> { bloodfin.api.parse<Vec<bloodfin.api.Stream>>(std.bytes.of_str(json)) ?? [] }
+
+/// What picking `index` out of `from` leads to in `to`.
+priv fn follow(from: str, index: i64, to: str) -> Option<i64> { find_track(tracks(to), describe_track(tracks(from), index)) }
+
+test "a language is found wherever it is in the next episode" {
+    let first = r#"[{"Index":1,"Language":"eng"},{"Index":2,"Language":"jpn"}]"#
+    assert follow(first, 2, r#"[{"Index":1,"Language":"jpn"},{"Index":2,"Language":"eng"}]"#) == .Some(1)
+    assert follow(first, 2, r#"[{"Index":4,"Language":"JPN"}]"#) == .Some(4)
+    assert follow(first, 2, r#"[{"Index":1,"Language":"eng"},{"Index":2,"Language":"fre"}]"#).is_none()
+    assert follow(first, 2, "[]").is_none()
+}
+
+test "commentary is neither found by accident nor swapped for the film's own sound" {
+    let first = r#"[{"Index":1,"Language":"eng"},{"Index":2,"Language":"eng","Title":"Director's Commentary"}]"#
+    let swapped = r#"[{"Index":1,"Language":"eng","Title":"Commentary with the cast"},{"Index":2,"Language":"eng"}]"#
+    assert follow(first, 1, swapped) == .Some(2) && follow(first, 2, swapped) == .Some(1)
+    assert follow(first, 2, r#"[{"Index":1,"Language":"eng"}]"#).is_none()
+}
+
+test "the closest of several tracks in one language wins" {
+    let first = r#"[{"Index":3,"Language":"eng","Title":"Signs"},{"Index":4,"Language":"eng","Title":"Dialogue"},{"Index":5,"Language":"eng","IsForced":true},{"Index":6,"Language":"eng","IsHearingImpaired":true}]"#
+    let next = r#"[{"Index":2,"Language":"eng","IsHearingImpaired":true},{"Index":3,"Language":"eng","IsForced":true},{"Index":4,"Language":"eng","Title":"dialogue "},{"Index":5,"Language":"eng","Title":"Signs"}]"#
+    for (picked, expected) in [(3i64, 5i64), (4, 4), (5, 3), (6, 2)] { assert follow(first, picked, next) == .Some(expected) }
+    // everything the same but the number of channels.
+    let sound = r#"[{"Index":1,"Language":"eng","Channels":6},{"Index":2,"Language":"eng","Channels":2}]"#
+    assert follow(sound, 2, r#"[{"Index":1,"Language":"eng","Channels":2},{"Index":2,"Language":"eng","Channels":6}]"#) == .Some(1)
+}
+
+test "forced subtitles can stand in for full ones, but not the other way round" {
+    let full = r#"[{"Index":2,"Language":"eng"}]"#
+    let forced = r#"[{"Index":2,"Language":"eng","IsForced":true}]"#
+    assert follow(full, 2, forced) == .Some(2) && follow(forced, 2, full).is_none()
+}
+
+test "tracks without a language go by their name, then their place" {
+    let first = r#"[{"Index":1},{"Index":2},{"Index":3,"Title":"Isolated score"}]"#
+    assert follow(first, 2, r#"[{"Index":5},{"Index":6}]"#) == .Some(6)
+    assert follow(first, 3, r#"[{"Index":1,"Title":"Isolated Score"},{"Index":2}]"#) == .Some(1)
+}
+
+test "subtitles that were turned off stay off" { assert follow("[]", -1, r#"[{"Index":2,"Language":"eng"}]"#) == .Some(-1) }
+
+test "an account keeps the newest choice for each show, up to a limit" {
+    let a = Account { id: "u", name: "u", device_id: "d" }
+    let off = Choices { subtitle: .Some(Choice { off: true }) }
+    for i in 0..501 { a.remember("s$i", off) }
+    assert a.shows.len() == 500 && a.choices_for("s0").subtitle.is_none() && a.choices_for("s500").subtitle is .Some(_)
+    a.remember("s1", Choices { audio: .Some(Choice { language: "jpn" }) })
+    assert a.shows.len() == 500 && a.shows[499].show == "s1" && a.choices_for("s1").subtitle.is_none()
+}
+
+priv const FIRST: str = r#"{"Id":"e1","Type":"Episode","SeriesId":"show","RunTimeTicks":18000000000}"#
+priv const SECOND: str = r#"{"Id":"e2","Type":"Episode","SeriesId":"show","RunTimeTicks":18000000000}"#
+priv const OTHER: str = r#"{"Id":"x1","Type":"Episode","SeriesId":"other","RunTimeTicks":18000000000}"#
+priv const FILM: str = r#"{"Id":"f1","Type":"Movie","RunTimeTicks":18000000000}"#
+
+priv fn stream(direct: bool, streams: str) -> str {
+    "{\"PlaySessionId\":\"ps\",\"MediaSources\":[{\"Id\":\"src\",\"SupportsDirectPlay\":$direct,\"TranscodingUrl\":\"/hls\",\"DefaultAudioStreamIndex\":1,\"DefaultSubtitleStreamIndex\":3,\"MediaStreams\":$streams}]}"
+}
+priv const ENGLISH_FIRST: str = r#"[{"Index":1,"Type":"Audio","Language":"eng"},{"Index":2,"Type":"Audio","Language":"jpn"},{"Index":3,"Type":"Subtitle","Language":"eng"},{"Index":4,"Type":"Subtitle","Language":"fre"}]"#
+priv const JAPANESE_FIRST: str = r#"[{"Index":1,"Type":"Audio","Language":"jpn"},{"Index":2,"Type":"Audio","Language":"eng"},{"Index":3,"Type":"Subtitle","Language":"fre"},{"Index":4,"Type":"Subtitle","Language":"eng"}]"#
+
+/// Watching the first episode with Japanese sound and French subtitles, picked by hand.
+priv fn picked_both() -> State {
+    let s = signed_in()
+    watch(mut s, "e1", FIRST, stream(true, ENGLISH_FIRST))
+    assert s.play.audio == .Some(1) && s.play.subtitle == .Some(3)
+    tell(mut s, .PickAudio { index: 2 })
+    tell(mut s, .PickSubtitle { index: 4 })
+    s
+}
+
+test "the next episode plays with the audio and subtitles picked for the last" {
+    let s = picked_both()
+    answer(mut s, .Adjacent { play: s.play.serial }, 200, r#"{"Items":[{"Id":"e1"},{"Id":"e2"}]}"#)
+    tell(mut s, .PlayNext)
+    serve(mut s, SECOND, stream(true, JAPANESE_FIRST))
+    assert s.play.item.id == "e2" && s.play.audio == .Some(1) && s.play.subtitle == .Some(3)
+    s.out = []
+    read_player_at(mut s, .Playing, 0)
+    assert told(s).contains("aid=1 ") && told(s).contains("sid=1 ")
+}
+
+test "choices outlast the player and the app, but belong to one show and one user" {
+    let s = picked_both()
+    tell(mut s, .ClosePlayer)
+    s.saved = std.json.decode<Saved>(std.json.encode(s.saved))?
+    watch(mut s, "e2", SECOND, stream(true, ENGLISH_FIRST))
+    assert s.play.audio == .Some(2) && s.play.subtitle == .Some(4)
+    watch(mut s, "x1", OTHER, stream(true, ENGLISH_FIRST))
+    assert s.play.audio == .Some(1) && s.play.subtitle == .Some(3)
+    s.switch_to("s1", "u2")
+    s.on_token(1, "tok-2")
+    watch(mut s, "e2", SECOND, stream(true, ENGLISH_FIRST))
+    assert s.play.audio == .Some(1) && s.play.subtitle == .Some(3)
+}
+
+test "signing in again keeps the choices" {
+    let s = picked_both()
+    let account = Account { id: "u1", name: "ann", device_id: "new" }
+    s.saved.put_user(0, account)
+    assert s.saved.servers[0].users[0].device_id == "new" && s.saved.servers[0].users[0].choices_for("show").audio is .Some(_)
+}
+
+test "only what was picked is remembered" {
+    let s = signed_in()
+    watch(mut s, "e1", FIRST, stream(true, ENGLISH_FIRST))
+    tell(mut s, .PickSubtitle { index: -1 })
+    watch(mut s, "e2", SECOND, stream(true, JAPANESE_FIRST))
+    assert s.play.audio == .Some(1) && s.play.subtitle == .Some(-1)
+}
+
+test "picking the track that is already playing counts as a choice" {
+    let s = signed_in()
+    watch(mut s, "e1", FIRST, stream(true, ENGLISH_FIRST))
+    s.out = []
+    tell(mut s, .PickAudio { index: 1 })
+    tell(mut s, .PickSubtitle { index: 3 })
+    assert !told(s).contains("aid=") && !told(s).contains("sid=")
+    watch(mut s, "e2", SECOND, stream(true, JAPANESE_FIRST))
+    assert s.play.audio == .Some(2) && s.play.subtitle == .Some(4)
+}
+
+test "a converted stream is asked for again with the remembered tracks, once" {
+    let s = picked_both()
+    s.out = []
+    tell(mut s, .Play { id: "e2", from_start: false })
+    let play = s.play.serial
+    answer(mut s, .PlayItem { play }, 200, SECOND)
+    answer(mut s, .PlaybackInfo { play }, 200, stream(false, ENGLISH_FIRST))
+    assert loads(s).is_empty() && request(s, .PlaybackInfo { play }).contains(r#""AudioStreamIndex":2,"SubtitleStreamIndex":4"#)
+    answer(mut s, .PlaybackInfo { play }, 200, stream(false, ENGLISH_FIRST))
+    assert loads(s) == "https://den/hls @0 " && asked(s, "/PlaybackInfo") == 2
+    // when they are what the server chose anyway, once is enough.
+    s.out = []
+    tell(mut s, .Play { id: "e2", from_start: false })
+    answer(mut s, .PlayItem { play: s.play.serial }, 200, SECOND)
+    answer(mut s, .PlaybackInfo { play: s.play.serial }, 200, stream(false, JAPANESE_FIRST))
+    assert asked(s, "/PlaybackInfo") == 1 && loads(s) == "https://den/hls @0 "
+}
+
+test "films in a playlist share choices while it plays, and no longer" {
+    let s = signed_in()
+    tell(mut s, .OpenItem { id: "list", name: "List", kind: "Playlist" })
+    answer(mut s, .Detail { page: s.serial }, 200, r#"{"Id":"list","Type":"Playlist"}"#)
+    answer(mut s, .PageItems { page: s.serial }, 200, r#"{"Items":[{"Id":"f1"},{"Id":"f2"}]}"#)
+    tell(mut s, .PlayAll { from: 0 })
+    serve(mut s, FILM, stream(true, ENGLISH_FIRST))
+    read_player_at(mut s, .Playing, 0)
+    tell(mut s, .PickAudio { index: 2 })
+    tell(mut s, .PlayNext)
+    serve(mut s, FILM, stream(true, JAPANESE_FIRST))
+    assert s.play.audio == .Some(1)
+    watch(mut s, "f1", FILM, stream(true, ENGLISH_FIRST))
+    assert s.play.audio == .Some(1) && s.saved.servers[0].users[0].shows.is_empty()
+}

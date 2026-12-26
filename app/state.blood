@@ -253,6 +253,8 @@ pub struct Playing {
     pub convert: bool = false
     pub audio: Option<i64> = .None
     pub subtitle: Option<i64> = .None
+    /// The tracks picked by hand since the player opened, for the rest of its queue.
+    pub picked: Choices = Choices {}
     pub load: i64 = 0
     pub status: PlayStatus = .Idle
     pub position_ms: i64 = 0
