@@ -8,6 +8,7 @@ pub enum Msg {
     GoBack
     OpenLibrary { id: str, name: str, kind: str }
     OpenItem { id: str, name: str, kind: str }
+    OpenShow { id: str, name: str, season: str }
     OpenSearch
     OpenFavorites
     OpenSettings

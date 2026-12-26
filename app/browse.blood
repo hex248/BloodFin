@@ -62,6 +62,11 @@ pub fn State.open_item(mut s: State, id: str, name: str, kind: str) {
     s.open_page(Page { serial: 0, kind: .Detail, title: name.clone(), id: id.clone() })
 }
 
+/// Opens a show at one of its seasons, or at the first unfinished one when it doesn't have that season.
+pub fn State.open_show(mut s: State, id: str, name: str, season: str) {
+    s.open_page(Page { serial: 0, kind: .Detail, title: name.clone(), id: id.clone(), season: season.clone() })
+}
+
 pub fn State.reload(mut s: State) {
     if !s.pages.is_empty() { s.load_page(s.pages.len() - 1) }
 }
