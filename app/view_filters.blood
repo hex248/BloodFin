@@ -1,0 +1,130 @@
+/// The buttons above a library, and the menus they and "Add to a playlist" open.
+namespace bloodfin
+
+priv const LETTERS: [str; 27] = ["#", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z"]
+priv const GROUP_GAP: f32 = 14.0
+
+priv struct FilterChip {
+    key: str
+    label: str
+    after: str = ""
+    on: bool
+    /// First of its group, so set apart from the one before.
+    leads: bool = false
+    msg: Msg
+}
+
+priv fn filter_chips(page: Page) -> Vec<FilterChip> {
+    let down = bloodfin.icon.CHEVRON_DOWN
+    let way = if page.ascending() { bloodfin.icon.ARROW_UP } else { bloodfin.icon.ARROW_DOWN }
+    let chips: Vec<FilterChip> = [
+        FilterChip { key: "all", label: "All", on: page.filter is .All, msg: .ShowOnly { filter: .All } }
+        FilterChip { key: "unplayed", label: "Unwatched", on: page.filter is .Unplayed, msg: .ShowOnly { filter: .Unplayed } }
+        FilterChip { key: "liked", label: "Favorites", on: page.filter is .Favorites, msg: .ShowOnly { filter: .Favorites } }
+    ]
+    if page.has_genres() {
+        chips.push(FilterChip { key: "genre", label: if page.genre.is_empty() { "Genre" } else { page.genre.clone() }, after: down.clone(), on: !page.genre.is_empty(), leads: true, msg: .ToggleMenu { menu: .Genres } })
+        chips.push(FilterChip { key: "year", label: if page.year == 0 { "Year" } else { "${page.year}" }, after: down.clone(), on: page.year != 0, msg: .ToggleMenu { menu: .Years } })
+    }
+    chips.push(FilterChip { key: "letter", label: if page.letter.is_empty() { "A-Z" } else { page.letter.clone() }, after: down, on: !page.letter.is_empty(), leads: !page.has_genres(), msg: .ToggleMenu { menu: .Letters } })
+    for (key, label, sort) in [("name", "Name", Sort.Name), ("added", "Added", Sort.Added), ("released", "Released", Sort.Released), ("rating", "Rating", Sort.Rating)] {
+        let on = page.sort == sort
+        chips.push(FilterChip { key: key.clone(), label: label.clone(), after: if on { way.clone() } else { "" }, on, leads: sort is .Name, msg: .SortBy { sort } })
+    }
+    chips
+}
+
+priv fn chip_widths(chips: Vec<FilterChip>, mut v: ui.View<Msg>) -> Vec<f32> {
+    let widths: Vec<f32> = []
+    for x in chips { widths.push(chip_width(mut v, x.label) + (if x.after.is_empty() { 0.0 } else { 21.0 }) + (if x.leads { GROUP_GAP } else { 0.0 })) }
+    widths
+}
+
+/// How wide the buttons are when all of them are on one line.
+pub fn filters_width(page: Page, mut v: ui.View<Msg>) -> f32 {
+    let total: f32 = 0.0
+    for w in chip_widths(filter_chips(page), mut v) { total += w + 8.0 }
+    total
+}
+
+/// The buttons, on as many lines as it takes to fit `room`.
+pub fn draw_filters(page: Page, room: f32, mut v: ui.View<Msg>) {
+    let chips = filter_chips(page)
+    let from: u64 = 0
+    v.col("filters", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+        for end in line_ends(chip_widths(chips, mut v), 8.0, room) {
+            v.row_at("line", from, ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                for i in from..end {
+                    let x = chips[i].clone()
+                    if x.leads && i > from { v.spacer("gap-${x.key}", .Fixed(GROUP_GAP - 8.0), .Fixed(1.0)) }
+                    icon_chip(mut v, x.key, x.label, x.after, x.on, x.msg.clone())
+                }
+            }
+            from = end
+        }
+    }
+}
+
+priv fn choice_row(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    menu_row(mut v, key, move msg) { mut v =>
+        line(mut v, "label", label, 190.0, ink(14.0, MEDIUM, TEXT))
+        v.space()
+        if on { words(mut v, "on", bloodfin.icon.CHECK, ink(16.0, ICONS, ACCENT_HOVER)) }
+    }
+}
+
+priv fn menu_note(mut v: ui.View<Msg>, key: str, text: str) {
+    v.row(key, ui.Box { pad: ui.Insets.xy(10.0, 12.0) }) { mut v => paragraph(mut v, "text", text, 270.0, 3, ink(13.5, REGULAR, FAINT)) }
+}
+
+pub fn draw_genres_menu(s: State, page: Page, mut v: ui.View<Msg>) {
+    popover(s, 270.0, .End, mut v) { mut v =>
+        choice_row(mut v, "any", "Any genre", page.genre.is_empty(), .PickGenre { genre: "" })
+        if page.choices is .Loading { menu_note(mut v, "wait", "Loading…") }
+        for genre in page.genres { choice_row(mut v, "g-$genre", genre, genre == page.genre, .PickGenre { genre: genre.clone() }) }
+    }
+}
+
+pub fn draw_years_menu(s: State, page: Page, mut v: ui.View<Msg>) {
+    popover(s, 270.0, .End, mut v) { mut v =>
+        choice_row(mut v, "any", "Any year", page.year == 0, .PickYear { year: 0 })
+        if page.choices is .Loading { menu_note(mut v, "wait", "Loading…") }
+        for year in page.years { choice_row(mut v, "y$year", "$year", year == page.year, .PickYear { year }) }
+    }
+}
+
+pub fn draw_letters_menu(s: State, page: Page, mut v: ui.View<Msg>) {
+    popover(s, 342.0, .End, mut v) { mut v =>
+        choice_row(mut v, "any", "Any letter", page.letter.is_empty(), .PickLetter { letter: "" })
+        v.col("letters", ui.Box { gap: 6.0, pad: ui.Insets { top: 6.0 } }) { mut v =>
+            for row in 0..4 {
+                v.row_at("line", row, ui.Box { gap: 6.0 }) { mut v =>
+                    for i in row * 7..std.num.min(row * 7 + 7, LETTERS.len()) {
+                        letter_button(mut v, LETTERS[i], page.letter == LETTERS[i], .PickLetter { letter: LETTERS[i].clone() })
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_playlists_menu(s: State, mut v: ui.View<Msg>) {
+    popover(s, 320.0, .End, mut v) { mut v =>
+        // on a focused button, Enter presses that button instead.
+        if s.typing { v.key(.Enter, ui.Mods {}, .CreatePlaylist) }
+        v.row("head", ui.Box { pad: ui.Insets.xy(10.0, 10.0) }) { mut v => line(mut v, "text", "Add “${s.adding.name}” to", 280.0, ink(12.5, MEDIUM, FAINT)) }
+        if s.adding.loading { menu_note(mut v, "wait", "Loading…") }
+        if !s.adding.error.is_empty() { menu_note(mut v, "error", s.adding.error) }
+        for list in s.adding.lists {
+            menu_row(mut v, list.id, .AddToPlaylist { id: list.id.clone(), name: list.title() }) { mut v =>
+                words(mut v, "icon", bloodfin.icon.LIST_VIDEO, ink(17.0, ICONS, MUTED))
+                line(mut v, "label", list.title(), 230.0, ink(14.0, MEDIUM, TEXT))
+            }
+        }
+        if !s.adding.lists.is_empty() { divider(mut v, "line") }
+        v.col("new", ui.Box { gap: 8.0, pad: ui.Insets.all(6.0) }) { mut v =>
+            input(mut v, "title", "New playlist", s.adding.title, false) { move text => .PlaylistTitle { text } }
+            wide_button(mut v, "create", "Create and add", .Plain, .CreatePlaylist)
+        }
+    }
+}

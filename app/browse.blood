@@ -41,7 +41,8 @@ priv fn State.open_top(mut s: State, move page: Page) {
 }
 
 pub fn State.open_library(mut s: State, id: str, name: str, kind: str) {
-    s.open_top(Page { serial: 0, kind: .Library, title: name.clone(), id: id.clone(), of: kind.clone() })
+    let (sort, reversed) = s.sort_of(id)
+    s.open_top(Page { serial: 0, kind: .Library, title: name.clone(), id: id.clone(), of: kind.clone(), sort, reversed })
 }
 
 pub fn State.open_simple(mut s: State, kind: PageKind, title: str) {
@@ -104,19 +105,8 @@ priv fn library_path(page: Page, user: str) -> str {
         "playlists" => ("Playlist", true)
         _ => ("", false)
     }
-    let sort = match page.sort {
-        .Name => "sortBy=SortName&sortOrder=Ascending"
-        .Added => "sortBy=DateCreated,SortName&sortOrder=Descending"
-        .Released => "sortBy=PremiereDate,SortName&sortOrder=Descending"
-        .Rating => "sortBy=CommunityRating,SortName&sortOrder=Descending"
-    }
-    let path = "/Items?userId=$user&parentId=${page.id}&startIndex=${page.start}&limit=$PAGE_SIZE&$sort&$CARD_FIELDS"
+    let path = "/Items?userId=$user&parentId=${page.id}&startIndex=${page.start}&limit=$PAGE_SIZE&${listing_query(page)}&$CARD_FIELDS"
     if recursive { path.push("&recursive=true&includeItemTypes=$types") }
-    match page.filter {
-        .All => {}
-        .Unplayed => path.push("&filters=IsUnplayed")
-        .Favorites => path.push("&filters=IsFavorite")
-    }
     path
 }
 
@@ -161,7 +151,7 @@ pub fn State.turn(mut s: State, by: i64) {
 }
 
 /// Reloads a listing from `start`, under a new serial so it opens scrolled to the top.
-priv fn State.replace_listing(mut s: State, at: u64, start: u64) {
+pub fn State.replace_listing(mut s: State, at: u64, start: u64) {
     s.serial += 1
     s.pages[at].serial = s.serial
     s.pages[at].view = s.serial
@@ -169,13 +159,6 @@ priv fn State.replace_listing(mut s: State, at: u64, start: u64) {
     s.pages[at].items = []
     s.pages[at].loading = true
     s.load_page(at)
-}
-
-pub fn State.sort_by(mut s: State, sort: Sort) {
-    let at = s.pages.len() - 1
-    if s.pages[at].sort == sort { return }
-    s.pages[at].sort = sort
-    s.replace_listing(at, 0)
 }
 
 pub fn State.show_only(mut s: State, filter: Filter) {
@@ -309,10 +292,14 @@ pub fn State.on_page_answer(mut s: State, tag: Tag, status: i64, body: [u8]) -> 
             s.on_marked(mark, status)
             return true
         }
-        .Row { page, .. } | .PageItems { page } | .Detail { page } | .Seasons { page } | .Episodes { page, .. } | .Similar { page } => page
+        .Row { page, .. } | .PageItems { page } | .Detail { page } | .Seasons { page } | .Episodes { page, .. } | .Similar { page } | .Choices { page } => page
         _ => return false
     }
     let .Some(at) = s.page(serial) else { return true }
+    if tag is .Choices { .. } {
+        s.on_choices(at, status, body)
+        return true
+    }
     if status != 200 {
         if !(tag is .Similar { .. }) { s.pages[at].error = failure_text(status) }
         s.pages[at].loading = false

@@ -31,9 +31,13 @@ pub fn State.play_all(mut s: State, from: u64) {
     let at = s.pages.len() - 1
     let ids: Vec<str> = []
     for item in s.pages[at].items { ids.push(item.id.clone()) }
+    s.play_queue(move ids, from, false)
+}
+
+pub fn State.play_queue(mut s: State, move ids: Vec<str>, from: u64, from_start: bool) {
     if from >= ids.len() { return }
     let id = ids[from].clone()
-    s.begin(id, move ids, from, from > 0, Choices {})
+    s.begin(id, move ids, from, from_start, Choices {})
 }
 
 priv fn State.begin(mut s: State, id: str, move queue: Vec<str>, queue_at: u64, from_start: bool, picked: Choices) {

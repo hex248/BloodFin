@@ -16,13 +16,21 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .OpenFavorites => s.open_simple(.Favorites, "Favorites")
         .OpenSettings => s.open_simple(.Settings, "Settings")
         .Search { text } => s.search(text)
-        .ToggleMenu { menu } => { s.menu = if s.menu == menu { .None } else { menu } }
+        .ToggleMenu { menu } => s.toggle_menu(menu)
         .Refresh => s.reload()
         .ShiftRow { row, by } => s.shift_row(row, by)
         .Turn { by } => s.turn(by)
         .SortBy { sort } => s.sort_by(sort)
         .ShowOnly { filter } => s.show_only(filter)
         .PickSeason { id } => s.pick_season(id)
+        .PickGenre { genre } => s.pick_genre(genre)
+        .PickYear { year } => s.pick_year(year)
+        .PickLetter { letter } => s.pick_letter(letter)
+        .ChoosePlaylist { id, name } => s.choose_playlist(id, name)
+        .AddToPlaylist { id, name } => s.add_to_playlist(id, name)
+        .PlaylistTitle { text } => { s.adding.title = move text }
+        .CreatePlaylist => s.create_playlist()
+        .RemoveFromPlaylist { entry } => s.remove_from_playlist(entry)
         .ToggleFavorite { id, on } => s.set_favorite(id, on)
         .TogglePlayed { id, on } => s.set_played(id, on)
         .DismissNotice => { s.notice = "" }
@@ -74,6 +82,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 
         .Play { id, from_start } => s.play(id, from_start)
         .PlayAll { from } => s.play_all(from)
+        .ShuffleAll => s.shuffle_all()
         .ClosePlayer => s.close_player()
         .TogglePause => s.toggle_pause()
         .SeekBy { ms } => s.seek_by(ms)
@@ -179,6 +188,6 @@ pub fn State.on_answer(mut s: State, tag: Tag, status: i64, final_url: str, body
         s.expired()
         return
     }
-    if s.on_page_answer(tag, status, body) { return }
+    if s.on_page_answer(tag, status, body) || s.on_playlist_answer(tag, status, body) { return }
     let _ = s.on_play_answer(tag, status, body)
 }

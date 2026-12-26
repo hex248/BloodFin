@@ -213,7 +213,6 @@ test "sorting or filtering starts over and outdates earlier answers" {
     assert sent.contains("startIndex=0&") && sent.contains("filters=IsUnplayed") && sent.contains("sortBy=DateCreated")
     s.out = []
     tell(mut s, .ShowOnly { filter: .Unplayed })
-    tell(mut s, .SortBy { sort: .Added })
     assert s.out.is_empty()
 }
 
