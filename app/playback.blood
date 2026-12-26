@@ -26,6 +26,10 @@ pub struct PlayerReading {
 /// How long a file may play without a picture before that counts as not being able to show it.
 priv const BLIND_MS: u64 = 3000
 
+/// How long a converted stream may take to start. When the server can't convert after all, mpv tries
+/// every piece of the film in turn, which can take hours.
+priv const CONVERT_MS: u64 = 60_000
+
 /// Starts an item. A show starts at its next unwatched episode.
 pub fn State.play(mut s: State, id: str, from_start: bool) {
     s.begin(id, [], 0, from_start, Choices {})
@@ -213,6 +217,7 @@ priv fn State.on_stream(mut s: State, info: bloodfin.api.PlaybackInfo) {
     let auth = if url.contains("ApiKey=") || url.contains("api_key=") { "" } else {
         "Authorization: ${bloodfin.api.authorization(s.session.device, s.session.token)}"
     }
+    s.play.loading_since_ms = s.now_ms
     s.push(.Load {
         url, auth
         title: s.play.item.title(), start_ms: s.play.position_ms.to_u64()
@@ -610,6 +615,9 @@ priv fn State.skip_automatically(mut s: State) {
 
 /// Twice a second while something plays.
 pub fn State.on_play_tick(mut s: State) {
+    if s.play.active && s.play.status is .Loading && s.play.load != 0 && s.play.transcoding && s.now_ms >= s.play.loading_since_ms + CONVERT_MS {
+        s.fail_playback("The server couldn't convert this for playback.")
+    }
     if s.play.active && s.play.reported && s.now_ms >= s.play.report_at_ms {
         s.play.report_at_ms = s.now_ms + REPORT_EVERY_MS
         s.report("/Sessions/Playing/Progress")

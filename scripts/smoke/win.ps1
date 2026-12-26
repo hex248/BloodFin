@@ -15,7 +15,7 @@ function Write-Keys($text) { foreach ($c in $text.ToCharArray()) { [System.Windo
 $p = Start-Process $App -PassThru -RedirectStandardError "$Out/app.log"
 Start-Sleep 8; Shot 1-start
 (New-Object -ComObject WScript.Shell).AppActivate($p.Id) | Out-Null
-Write-Keys $Url; Keys '{ENTER}' 4; Shot 2-sign-in
+Write-Keys $Url; Keys '{ENTER}' 8; Shot 2-sign-in
 Write-Keys $User; Keys '{TAB}' 1; Write-Keys $Password; Keys '{ENTER}' 8; Shot 3-home
 Keys '{TAB}' 1; Keys '{ENTER}' 8; Shot 4-playing
 Start-Sleep 5; Keys '{TAB}' 1; Shot 5-controls
@@ -26,6 +26,7 @@ if ($p.HasExited) { Get-Content "$Out/app.log"; "crashed with $($p.ExitCode)"; e
 $p = Start-Process $App -PassThru
 Start-Sleep 8; Shot 8-signed-in-again
 $p.Kill()
+if (!(Select-String -Quiet -SimpleMatch "`"name`":`"$User`"" "$env:APPDATA/BloodFin/accounts.json")) { "never signed in"; exit 1 }
 # the demo server is shared, so only our own has to convert anything.
 if ($Url -like '*localhost*') {
     Start-Sleep 2
@@ -38,5 +39,6 @@ if ($Url -like '*localhost*') {
     1..7 | ForEach-Object { Keys '{LEFT}' 1 }; Start-Sleep 3; Shot 9-converted-start
     if ($p.HasExited) { Get-Content "$Out/converted.log"; "crashed while converting with $($p.ExitCode)"; exit 1 }
     $p.Kill()
+    if (Select-String -Quiet "Failed to open" "$Out/converted.log") { Get-Content "$Out/converted.log"; "the converted film didn't play"; exit 1 }
 }
 Get-Content "$Out/app.log"

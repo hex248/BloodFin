@@ -11,7 +11,12 @@ case $(uname -s) in
 Darwin)
     name=$(curl -fsSL $base/macos/latest-stable/arm64/ | grep -oE 'jellyfin_[0-9.]+-arm64\.tar\.xz' | head -1)
     curl -fsSL "$base/macos/latest-stable/arm64/$name" | tar xJ
-    ffmpeg=$(command -v ffmpeg)
+    # homebrew's needs the libraries that the smoke test hides.
+    ffmpegs=https://repo.jellyfin.org/files/ffmpeg/macos/latest-7.x/arm64
+    name=$(curl -fsSL $ffmpegs/ | grep -oE 'jellyfin-ffmpeg_[0-9.-]+_portable_macarm64-gpl\.tar\.xz' | head -1)
+    mkdir -p ffmpeg
+    curl -fsSL "$ffmpegs/$name" | tar xJ -C ffmpeg
+    ffmpeg=$here/$(find ffmpeg -type f -name ffmpeg | head -1)
     server=$(find . -type f -name jellyfin -perm -u+x | head -1)
     ;;
 *)
