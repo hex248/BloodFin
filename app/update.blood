@@ -31,6 +31,13 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PlaylistTitle { text } => { s.adding.title = move text }
         .CreatePlaylist => s.create_playlist()
         .RemoveFromPlaylist { entry } => s.remove_from_playlist(entry)
+        .UndoRemoval => s.undo_removal()
+        .EditPlaylist => s.edit_playlist()
+        .FinishEditing => s.finish_editing()
+        .RenamePlaylist { text } => { s.pages[s.pages.len() - 1].edit.name = move text }
+        .Arrange { at } => s.arrange(at)
+        .AskToDelete { on } => { s.pages[s.pages.len() - 1].edit.asking = on }
+        .DeletePlaylist => s.delete_playlist()
         .ToggleFavorite { id, on } => s.set_favorite(id, on)
         .TogglePlayed { id, on } => s.set_played(id, on)
         .DismissNotice => { s.notice = "" }
@@ -173,7 +180,7 @@ priv fn State.escape(mut s: State, mut cmds: ui.Cmds<Msg>) {
         } else { s.close_player() }
     } else if !(s.menu is .None) { s.menu = .None } else {
         match s.screen {
-            .Main => s.go_back()
+            .Main => { if !s.back_out_of_editing() { s.go_back() } }
             .AddServer => { if !s.saved.servers.is_empty() { s.show_accounts() } }
             .SignIn => { if s.saved.servers.is_empty() { s.add_server() } else { s.show_accounts() } }
             _ => {}

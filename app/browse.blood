@@ -391,7 +391,11 @@ priv fn State.on_detail(mut s: State, at: u64, body: [u8]) {
     match item.kind.clone() ?? "" {
         "Series" => s.get(.Seasons { page }, "/Shows/$id/Seasons?userId=$user&$CARD_FIELDS")
         "BoxSet" => s.get(.PageItems { page }, "/Items?userId=$user&parentId=$id&sortBy=PremiereDate,SortName&$CARD_FIELDS")
-        "Playlist" => s.get(.PageItems { page }, "/Playlists/$id/Items?userId=$user&$CARD_FIELDS")
+        "Playlist" => {
+            s.get(.PageItems { page }, "/Playlists/$id/Items?userId=$user&$CARD_FIELDS")
+            // its owner can delete it, but others may have been let in to change it.
+            if item.can_delete ?? false { s.pages[at].can_edit = true } else { s.get(.MayEdit { page }, "/Playlists/$id/Users/$user") }
+        }
         _ => {}
     }
     if s.pages[at].rows.is_empty() && !(item.is("BoxSet") || item.is("Playlist") || item.is("Episode")) {

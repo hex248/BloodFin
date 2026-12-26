@@ -1,7 +1,7 @@
 /// The parts of Jellyfin's HTTP API that BloodFin uses.
 namespace bloodfin.api
 
-pub const VERSION: str = "0.6.0"
+pub const VERSION: str = "0.7.0"
 pub const TICKS_PER_MS: i64 = 10_000
 
 @derive(std.Json)
@@ -109,6 +109,7 @@ pub struct Item {
     pub media_type: Option<str> = .None
     /// Which entry of a playlist this is.
     pub playlist_item_id: Option<str> = .None
+    pub can_delete: Option<bool> = .None
     pub overview: Option<str> = .None
     pub genres: Option<Vec<str>> = .None
     pub people: Option<Vec<Person>> = .None
@@ -138,6 +139,13 @@ pub struct Item {
 pub struct Items {
     pub items: Vec<Item> = []
     pub total_record_count: i64 = 0
+}
+
+/// What someone may do with a playlist.
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct PlaylistRights {
+    pub can_edit: bool = false
 }
 
 /// What a library can be narrowed down by.

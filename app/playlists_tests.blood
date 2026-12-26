@@ -54,7 +54,7 @@ test "a playlist that can't be changed says so" {
     assert s.notice.starts_with("Couldn't add that") && s.notice.contains("permission")
     let list = in_playlist(THREE)
     tell(mut list, .RemoveFromPlaylist { entry: "p2" })
-    answer(mut list, .Removed { page: list.serial }, 403, "")
+    answer(mut list, .Removed { removal: list.serial }, 403, "")
     assert list.notice.starts_with("Couldn't remove") && shown(list.pages[1].items) == "a b c "
 }
 
@@ -71,8 +71,151 @@ test "removing an entry loads the playlist again" {
     let s = in_playlist(THREE)
     tell(mut s, .RemoveFromPlaylist { entry: "p2" })
     assert asked(s, "DELETE https://den/Playlists/list/Items?entryIds=p2") == 1
-    answer(mut s, .Removed { page: s.serial }, 204, "")
+    answer(mut s, .Removed { removal: s.serial }, 204, "")
     assert asked(s, "/Items/list?") == 1
+}
+
+test "what was removed can be put back where it was" {
+    let s = in_playlist(THREE)
+    tell(mut s, .RemoveFromPlaylist { entry: "p2" })
+    assert s.undo.is_none()
+    answer(mut s, .Removed { removal: s.serial }, 204, "")
+    assert s.notice.starts_with("Removed ") && s.undo is .Some(_)
+    s.out = []
+    tell(mut s, .UndoRemoval)
+    assert asked(s, "POST https://den/Playlists/list/Items?ids=b&userId=u1&position=1") == 1 && s.notice.is_empty()
+    // once is enough.
+    tell(mut s, .UndoRemoval)
+    assert asked(s, "POST") == 1
+    answer(mut s, .Restored { removal: s.serial }, 204, "")
+    assert asked(s, "/Items/list?") == 1 && s.removals.is_empty()
+}
+
+test "undo works from another page, and goes away with its notice" {
+    let s = in_playlist(THREE)
+    tell(mut s, .RemoveFromPlaylist { entry: "p3" })
+    let removal = s.serial
+    tell(mut s, .GoBack)
+    answer(mut s, .Removed { removal }, 204, "")
+    s.out = []
+    tell(mut s, .UndoRemoval)
+    answer(mut s, .Restored { removal }, 204, "")
+    assert asked(s, "/Playlists/list/Items?ids=c") == 1 && asked(s, "/Items/list?") == 0
+    let other = in_playlist(THREE)
+    tell(mut other, .RemoveFromPlaylist { entry: "p3" })
+    answer(mut other, .Removed { removal: other.serial }, 204, "")
+    other.notify("Something else.")
+    other.out = []
+    tell(mut other, .UndoRemoval)
+    assert other.out.is_empty()
+}
+
+/// A playlist whose owner is signed in, being edited.
+priv fn editing() -> State {
+    let s = signed_in()
+    tell(mut s, .OpenItem { id: "list", name: "List", kind: "Playlist" })
+    answer(mut s, .Detail { page: s.serial }, 200, r#"{"Id":"list","Name":"List","Type":"Playlist","CanDelete":true}"#)
+    answer(mut s, .PageItems { page: s.serial }, 200, THREE)
+    tell(mut s, .EditPlaylist)
+    s.out = []
+    s
+}
+
+test "only those who may change a playlist can edit it" {
+    assert editing().pages[1].edit.on
+    let s = in_playlist(THREE)
+    tell(mut s, .EditPlaylist)
+    assert !s.pages[1].edit.on
+    // not the owner, and not let in.
+    answer(mut s, .MayEdit { page: s.serial }, 404, r#""User permissions not found""#)
+    assert !s.pages[1].can_edit && s.pages[1].error.is_empty() && s.notice.is_empty()
+    answer(mut s, .MayEdit { page: s.serial }, 200, r#"{"UserId":"u1","CanEdit":true}"#)
+    tell(mut s, .EditPlaylist)
+    assert s.pages[1].edit.on
+    // being let in to change it isn't being let in to delete it.
+    tell(mut s, .AskToDelete { on: true })
+    tell(mut s, .DeletePlaylist)
+    assert asked(s, "DELETE") == 0
+}
+
+test "a playlist is renamed when editing is finished" {
+    let s = editing()
+    tell(mut s, .RenamePlaylist { text: "  Rainy days " })
+    tell(mut s, .FinishEditing)
+    assert request(s, .Renamed { page: s.serial }).contains(r#"/Playlists/list "#) && request(s, .Renamed { page: s.serial }).ends_with(r#"{"Name":"Rainy days"}"#)
+    assert !s.pages[1].edit.on && s.pages[1].title == "Rainy days"
+    answer(mut s, .Renamed { page: s.serial }, 403, "")
+    assert s.notice.starts_with("Couldn't rename") && asked(s, "/Items/list?") == 1
+    // neither an empty name, the same one, nor backing out changes anything.
+    let same = editing()
+    tell(mut same, .FinishEditing)
+    tell(mut same, .EditPlaylist)
+    tell(mut same, .RenamePlaylist { text: " " })
+    tell(mut same, .FinishEditing)
+    tell(mut same, .EditPlaylist)
+    tell(mut same, .RenamePlaylist { text: "Other" })
+    tell(mut same, .Escape)
+    assert same.out.is_empty() && same.pages[1].title == "List" && !same.pages[1].edit.on && same.pages.len() == 2
+}
+
+test "an item is picked up and put somewhere else" {
+    for (from, to, order) in [(0u64, 2u64, "b c a "), (2, 0, "c a b "), (0, 1, "b a c "), (2, 1, "a c b ")] {
+        let s = editing()
+        tell(mut s, .Arrange { at: from })
+        assert s.pages[1].edit.carrying == "p${from + 1}" && s.out.is_empty()
+        tell(mut s, .Arrange { at: to })
+        assert shown(s.pages[1].items) == order && s.pages[1].edit.carrying.is_empty()
+        assert asked(s, "POST https://den/Playlists/list/Items/p${from + 1}/Move/$to") == 1
+    }
+}
+
+test "one move finishes before the next, and a refused one is taken back" {
+    let s = editing()
+    tell(mut s, .Arrange { at: 0 })
+    tell(mut s, .Arrange { at: 0 })
+    assert s.pages[1].edit.carrying.is_empty() && s.out.is_empty()
+    tell(mut s, .Arrange { at: 0 })
+    tell(mut s, .Arrange { at: 1 })
+    tell(mut s, .Arrange { at: 2 })
+    assert s.pages[1].edit.carrying.is_empty()
+    answer(mut s, .Moved { page: s.serial }, 204, "")
+    assert asked(s, "/Items/list?") == 0
+    tell(mut s, .Arrange { at: 2 })
+    tell(mut s, .Arrange { at: 0 })
+    answer(mut s, .Moved { page: s.serial }, 500, "")
+    assert s.notice.starts_with("Couldn't move") && asked(s, "/Items/list?") == 1
+}
+
+test "deleting a playlist asks first, then leads back" {
+    let s = editing()
+    tell(mut s, .DeletePlaylist)
+    assert asked(s, "DELETE") == 0
+    tell(mut s, .AskToDelete { on: true })
+    tell(mut s, .Escape)
+    assert s.pages[1].edit.on && !s.pages[1].edit.asking
+    tell(mut s, .AskToDelete { on: true })
+    tell(mut s, .DeletePlaylist)
+    assert asked(s, "DELETE https://den/Items/list") == 1
+    let page = s.serial
+    answer(mut s, .Deleted { page }, 204, "")
+    assert s.pages.len() == 1 && s.notice == "Deleted List." && asked(s, "/UserViews") > 0
+    let refused = editing()
+    tell(mut refused, .AskToDelete { on: true })
+    tell(mut refused, .DeletePlaylist)
+    answer(mut refused, .Deleted { page: refused.serial }, 500, "")
+    assert refused.pages.len() == 2 && refused.notice.starts_with("Couldn't delete")
+}
+
+test "nothing but a playlist can be deleted" {
+    for kind in ["Movie", "BoxSet", "Series", "Episode"] {
+        let s = signed_in()
+        tell(mut s, .OpenItem { id: "x", name: "X", kind: kind.clone() })
+        answer(mut s, .Detail { page: s.serial }, 200, "{\"Id\":\"x\",\"Type\":\"$kind\",\"CanDelete\":true}")
+        tell(mut s, .EditPlaylist)
+        tell(mut s, .AskToDelete { on: true })
+        tell(mut s, .DeletePlaylist)
+        assert !s.pages[1].edit.on && asked(s, "DELETE") == 0
+    }
 }
 
 test "playing from the middle of a playlist picks up where that item was left" {

@@ -29,6 +29,17 @@ pub enum Msg {
     PlaylistTitle { text: str }
     CreatePlaylist
     RemoveFromPlaylist { entry: str }
+    /// Puts back what was just removed.
+    UndoRemoval
+    EditPlaylist
+    /// Keeps the new name and stops editing.
+    FinishEditing
+    RenamePlaylist { text: str }
+    /// Picks up an item of a playlist, or puts the one picked up in its place.
+    Arrange { at: u64 }
+    /// Asks before deleting a playlist, or takes the question back.
+    AskToDelete { on: bool }
+    DeletePlaylist
     ToggleFavorite { id: str, on: bool }
     TogglePlayed { id: str, on: bool }
     DismissNotice
@@ -133,7 +144,12 @@ pub enum Tag {
     Choices { page: u64 }
     Playlists { adding: u64 }
     Added { adding: u64 }
-    Removed { page: u64 }
+    Removed { removal: u64 }
+    Restored { removal: u64 }
+    MayEdit { page: u64 }
+    Renamed { page: u64 }
+    Moved { page: u64 }
+    Deleted { page: u64 }
     /// A favorite or watched mark, by its `serial`.
     Marked { mark: u64 }
     PlayItem { play: u64 }
@@ -208,6 +224,9 @@ pub struct Page {
     pub item: Option<bloodfin.api.Item> = .None
     pub seasons: Vec<bloodfin.api.Item> = []
     pub season: str = ""
+    /// The playlist can be changed by whoever is signed in.
+    pub can_edit: bool = false
+    pub edit: Edit = Edit {}
 }
 
 pub const PAGE_SIZE: u64 = 60
@@ -335,6 +354,10 @@ pub struct State {
     pub serial: u64 = 0
     pub menu: Menu = .None
     pub adding: Adding = Adding {}
+    /// Removals from playlists the server hasn't answered yet, or that are being put back.
+    pub removals: Vec<Removal> = []
+    /// What the notice on screen offers to put back.
+    pub undo: Option<Removal> = .None
     pub notice: str = ""
     pub notice_until_ms: u64 = 0
     pub play: Playing = Playing {}
@@ -374,12 +397,14 @@ pub fn State.page(s: State, serial: u64) -> Option<u64> {
 }
 
 pub fn State.notify(mut s: State, text: str) {
+    s.undo = .None
     s.notice = text.clone()
     s.notice_until_ms = s.now_ms + 6000
 }
 
 /// A short confirmation of something done with a key.
 pub fn State.flash(mut s: State, text: str) {
+    s.undo = .None
     s.notice = text.clone()
     s.notice_until_ms = s.now_ms + 1500
 }
