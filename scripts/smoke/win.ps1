@@ -19,10 +19,24 @@ Write-Keys $Url; Keys '{ENTER}' 4; Shot 2-sign-in
 Write-Keys $User; Keys '{TAB}' 1; Write-Keys $Password; Keys '{ENTER}' 8; Shot 3-home
 Keys '{TAB}' 1; Keys '{ENTER}' 8; Shot 4-playing
 Start-Sleep 5; Keys '{TAB}' 1; Shot 5-controls
+1..3 | ForEach-Object { Keys '{RIGHT}' 1 }; Start-Sleep 3; Shot 5-sought
 Keys 'f' 4; Shot 6-fullscreen
 Keys 'f' 3; Keys '{ESC}' 3; Shot 7-back
 if ($p.HasExited) { Get-Content "$Out/app.log"; "crashed with $($p.ExitCode)"; exit 1 } else { "still running"; $p.CloseMainWindow() | Out-Null; if (!$p.WaitForExit(5000)) { "did not close"; $p.Kill() } else { "closed with $($p.ExitCode)" } }
 $p = Start-Process $App -PassThru
 Start-Sleep 8; Shot 8-signed-in-again
 $p.Kill()
+# the demo server is shared, so only our own has to convert anything.
+if ($Url -like '*localhost*') {
+    Start-Sleep 2
+    $accounts = "$env:APPDATA/BloodFin/accounts.json"
+    [IO.File]::WriteAllText($accounts, [IO.File]::ReadAllText($accounts).Replace('"max_mbps":0', '"max_mbps":2'))
+    $p = Start-Process $App -PassThru -RedirectStandardError "$Out/converted.log"
+    Start-Sleep 8; (New-Object -ComObject WScript.Shell).AppActivate($p.Id) | Out-Null
+    Keys '{TAB}' 1; Keys '{ENTER}' 12; Keys '{TAB}' 1; Shot 9-converted
+    Keys '{RIGHT}' 1; Keys '{RIGHT}' 6; Shot 9-converted-sought
+    1..7 | ForEach-Object { Keys '{LEFT}' 1 }; Start-Sleep 3; Shot 9-converted-start
+    if ($p.HasExited) { Get-Content "$Out/converted.log"; "crashed while converting with $($p.ExitCode)"; exit 1 }
+    $p.Kill()
+}
 Get-Content "$Out/app.log"

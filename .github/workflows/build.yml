@@ -8,6 +8,7 @@ on:
       macos: { type: boolean, default: true, description: Build for macOS }
       windows: { type: boolean, default: true, description: Build for Windows }
       smoke: { type: boolean, default: true, description: Play a film and take pictures }
+      packages: { type: boolean, default: true, description: Keep the packages }
 
 permissions:
   contents: read
@@ -29,7 +30,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: packaging/linux/build ${{ matrix.format }}
       - uses: actions/upload-artifact@v4
-        with: { name: "linux-${{ matrix.format }}", path: dist/ }
+        if: inputs.packages
+        with: { name: "linux-${{ matrix.format }}", path: dist/, retention-days: 3 }
 
   windows:
     if: inputs.windows
@@ -83,7 +85,10 @@ jobs:
           powershell -File scripts/smoke/win.ps1 "$app" "$(cygpath -w "$PWD/smoke/https")" https://demo.jellyfin.org/stable demo ""
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: windows, path: "smoke/\ndist/*.*\n!dist/*.app" }
+        with: { name: windows-smoke, path: smoke/, retention-days: 3 }
+      - uses: actions/upload-artifact@v4
+        if: inputs.packages
+        with: { name: windows, path: "dist/*.*", retention-days: 3 }
 
   macos:
     if: inputs.macos
@@ -118,4 +123,7 @@ jobs:
           scripts/smoke/mac dist/BloodFin.app/Contents/MacOS/bloodfin smoke/https https://demo.jellyfin.org/stable demo ""
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: macos, path: "smoke/\ndist/*.*\n!dist/*.app" }
+        with: { name: macos-smoke, path: smoke/, retention-days: 3 }
+      - uses: actions/upload-artifact@v4
+        if: inputs.packages
+        with: { name: macos, path: "dist/*.*\n!dist/*.app", retention-days: 3 }
