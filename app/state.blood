@@ -312,6 +312,8 @@ pub struct Playing {
     /// The tracks picked by hand since the player opened, for the rest of its queue.
     pub picked: Choices = Choices {}
     pub load: i64 = 0
+    /// When the player was given the stream.
+    pub loading_since_ms: u64 = 0
     pub status: PlayStatus = .Idle
     pub position_ms: i64 = 0
     pub duration_ms: i64 = 0

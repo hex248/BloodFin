@@ -216,6 +216,24 @@ test "a converted stream that fails stops the report and shows an error once" {
     assert s.play.status is .Failed && s.play.active && stops(s) == 1
 }
 
+/// Whether a film is still loading `ms` after the player was given it.
+priv fn still_loading(info: str, ms: u64) -> bool {
+    let s = signed_in()
+    s.now_ms = 5_000
+    tell(mut s, .Play { id: "m1", from_start: false })
+    serve(mut s, MOVIE, info)
+    s.play.load = 1
+    s.now_ms += ms
+    tell(mut s, .Tick)
+    s.play.status is .Loading
+}
+
+test "a converted stream has a minute to start" {
+    assert still_loading(CONVERTED, 59_999) && !still_loading(CONVERTED, 60_000)
+    // the player says so itself when a file won't open.
+    assert still_loading(DIRECT, 60_000)
+}
+
 test "a file that won't play is converted from the same place, once" {
     let s = signed_in()
     watch(mut s, "m1", MOVIE, DIRECT)
