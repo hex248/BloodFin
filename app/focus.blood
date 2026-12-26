@@ -39,6 +39,9 @@ pub fn step_focus(mut scene: ui.Scene<Msg>, by: Direction) -> ui.Id {
     }
     let from = scene.rect_of(scene.focused())
     if scene.slab.v.decl.find(scene.focused()) is .Some(at) && at.to_u64() < first { from = .None }
+    // the page passes underneath the top bar, so going sideways stays in the one it started in.
+    let bar: Option<u32> = if !covered && by is .Left | .Right { scene.slab.v.decl.find(ui.key("app").child("bar")) } else { .None }
+    let from_bar = scene.slab.v.decl.find(scene.focused()) is .Some(at) && from is .Some(here) && in_bar(bar, at, here)
     let best = ui.NO_KEY
     let best_rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
     let best_cost: f32 = 1.0e9
@@ -49,6 +52,7 @@ pub fn step_focus(mut scene: ui.Scene<Msg>, by: Direction) -> ui.Id {
         let .Some(rect) = scene.rect_of(id) else { continue }
         // the menu's backdrop is a button as big as the window.
         if rect.w <= 0.0 || rect.h <= 0.0 || (rect.w >= size.w && rect.h >= size.h) { continue }
+        if from is .Some(_) && in_bar(bar, i.to_u32(), rect) != from_bar { continue }
         let cost = if from is .Some(here) { distance(here, rect, by) ?? 1.0e9 } else if rect.y >= 0.0 { rect.y * 4.0 + rect.x + (if rect.y < BAR { 1.0e5 } else { 0.0 }) } else { 1.0e9 }
         if cost < best_cost {
             best = id
@@ -56,9 +60,13 @@ pub fn step_focus(mut scene: ui.Scene<Msg>, by: Direction) -> ui.Id {
             best_cost = cost
         }
     }
-    if !best.is_none() { reveal(mut scene, best_rect, size, covered) }
+    // the bar is always in view.
+    if !best.is_none() && !from_bar { reveal(mut scene, best_rect, size, covered) }
     best
 }
+
+/// Whether the control at `at` belongs to the top bar, which is drawn after the page and starts at `bar`.
+priv fn in_bar(bar: Option<u32>, at: u32, rect: ui.Rect) -> bool { bar is .Some(start) && at > start && rect.y + rect.h <= BAR }
 
 /// Scrolls the open menu or panel until the control `id` is in the middle of it.
 pub fn center(mut scene: ui.Scene<Msg>, id: ui.Id) {
