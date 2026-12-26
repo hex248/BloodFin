@@ -208,12 +208,13 @@ test "sorting or filtering starts over and outdates earlier answers" {
     answer(mut s, .PageItems { page: old }, 200, r#"{"Items":[{"Id":"stale"}],"TotalRecordCount":1}"#)
     assert s.pages[1].items.is_empty() && s.pages[1].loading
     tell(mut s, .Turn { by: 1 })
-    tell(mut s, .ShowOnly { filter: .Unplayed })
+    tell(mut s, .TogglePick { pick: Pick { facet: .Status, value: "IsUnplayed", name: "Unwatched" } })
     let sent = request(s, .PageItems { page: s.serial })
     assert sent.contains("startIndex=0&") && sent.contains("filters=IsUnplayed") && sent.contains("sortBy=DateCreated")
     s.out = []
-    tell(mut s, .ShowOnly { filter: .Unplayed })
-    assert s.out.is_empty()
+    tell(mut s, .TogglePick { pick: Pick { facet: .Status, value: "IsUnplayed", name: "Unwatched" } })
+    // a second time takes it away again.
+    assert !request(s, .PageItems { page: s.serial }).contains("filters=")
 }
 
 test "searching only takes the answer to the latest text" {

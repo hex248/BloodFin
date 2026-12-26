@@ -1,6 +1,7 @@
 /// Narrowing down and ordering a library.
 namespace bloodfin
 
+priv fn pick(mut s: State, facet: Facet, value: str) { tell(mut s, .TogglePick { pick: Pick { facet, value: value.clone(), name: value.clone() } }) }
 priv fn listing(s: State) -> str { request(s, .PageItems { page: s.serial }) }
 
 test "picking the same order again turns it around" {
@@ -11,9 +12,9 @@ test "picking the same order again turns it around" {
     assert listing(s).contains("sortBy=SortName&sortOrder=Ascending")
     // everything but names starts with the newest or best.
     tell(mut s, .SortBy { sort: .Released })
-    assert listing(s).contains("sortBy=PremiereDate,SortName&sortOrder=Descending")
+    assert listing(s).contains("sortBy=ProductionYear,PremiereDate,SortName&sortOrder=Descending,Descending,Ascending")
     tell(mut s, .SortBy { sort: .Released })
-    assert listing(s).contains("sortOrder=Ascending")
+    assert listing(s).contains("sortOrder=Ascending,Ascending,Ascending")
     tell(mut s, .SortBy { sort: .Rating })
     assert listing(s).contains("sortBy=CommunityRating,SortName&sortOrder=Descending")
 }
@@ -22,7 +23,7 @@ test "a library keeps its order for next time, but not its filters" {
     let s = in_library(500)
     tell(mut s, .SortBy { sort: .Added })
     tell(mut s, .SortBy { sort: .Added })
-    tell(mut s, .PickGenre { genre: "Drama" })
+    pick(mut s, .Genres, "Drama")
     s.saved = std.json.decode<Saved>(std.json.encode(s.saved))?
     tell(mut s, .OpenLibrary { id: "lib", name: "Films", kind: "movies" })
     assert listing(s).contains("sortBy=DateCreated,SortName&sortOrder=Ascending") && !listing(s).contains("genres=")
@@ -43,65 +44,162 @@ test "signing in again keeps the order of libraries" {
     assert s.saved.servers[0].users[0].sorts.len() == 1
 }
 
-test "genre, year and letter work together, from the first page" {
-    let s = in_library(500)
-    tell(mut s, .Turn { by: 1 })
-    tell(mut s, .PickGenre { genre: "Action & Adventure" })
-    assert listing(s).contains("&genres=Action%20%26%20Adventure") && listing(s).contains("startIndex=0&")
-    tell(mut s, .PickYear { year: 1999 })
-    tell(mut s, .PickLetter { letter: "G" })
-    let sent = listing(s)
-    assert sent.contains("&genres=Action") && sent.contains("&years=1999") && sent.contains("&nameStartsWith=G")
-    tell(mut s, .PickLetter { letter: "#" })
-    assert listing(s).contains("&nameLessThan=A") && !listing(s).contains("nameStartsWith")
-    tell(mut s, .PickGenre { genre: "" })
-    tell(mut s, .PickYear { year: 0 })
-    tell(mut s, .PickLetter { letter: "" })
-    assert !listing(s).contains("genres=") && !listing(s).contains("years=") && !listing(s).contains("name")
+/// "value value " of what there is to pick.
+priv fn offered(page: Page, facet: Facet, find: str) -> str {
+    let out = ""
+    for x in page.picks_of(facet, find) { out.push("${x.value} ") }
+    out
 }
 
-test "genres and years are asked for once, when a menu opens" {
+test "filters work together, from the first page, and several of a kind widen it" {
     let s = in_library(500)
-    tell(mut s, .ToggleMenu { menu: .Genres })
-    let page = s.serial
-    assert s.menu is .Genres && request(s, .Choices { page }).contains("/Items/Filters?userId=u1&parentId=lib&includeItemTypes=Movie")
-    tell(mut s, .ToggleMenu { menu: .Years })
-    assert asked(s, "/Items/Filters") == 1
-    answer(mut s, .Choices { page }, 200, r#"{"Genres":["Comedy","Drama"],"Years":[1985,1999]}"#)
-    assert s.pages[1].genres == ["Comedy", "Drama"] && s.pages[1].years == [1999, 1985]
-    // still there once the listing has changed.
-    tell(mut s, .PickYear { year: 1999 })
-    assert s.menu is .None && s.pages[1].genres.len() == 2
-    tell(mut s, .ToggleMenu { menu: .Genres })
-    assert asked(s, "/Items/Filters") == 1
+    tell(mut s, .Turn { by: 1 })
+    pick(mut s, .Genres, "Action & Adventure")
+    assert listing(s).contains("&genres=Action%20%26%20Adventure") && listing(s).contains("startIndex=0&")
+    pick(mut s, .Genres, "Drama")
+    pick(mut s, .Years, "1999")
+    pick(mut s, .Years, "2001")
+    pick(mut s, .Ratings, "PG-13")
+    pick(mut s, .Audio, "eng")
+    tell(mut s, .PickLetter { letter: "G" })
+    let sent = listing(s)
+    assert sent.contains("&genres=Action%20%26%20Adventure%7CDrama") && sent.contains("&years=1999%2C2001") && sent.contains("&officialRatings=PG-13")
+    assert sent.contains("&audioLanguages=eng") && sent.contains("&nameStartsWith=G")
+    tell(mut s, .PickLetter { letter: "#" })
+    assert listing(s).contains("&nameLessThan=A") && !listing(s).contains("nameStartsWith")
+    // picking something again takes it away.
+    pick(mut s, .Genres, "Drama")
+    assert listing(s).contains("&genres=Action%20%26%20Adventure&")
+    tell(mut s, .ClearFilters)
+    assert !listing(s).contains("genres=") && !listing(s).contains("years=") && !listing(s).contains("name") && !listing(s).contains("audio")
+}
+
+test "watched and picture filters leave out what can't be true together" {
+    let s = in_library(500)
+    pick(mut s, .Status, "IsUnplayed")
+    pick(mut s, .Status, "IsFavorite")
+    assert listing(s).contains("&filters=IsUnplayed,IsFavorite")
+    pick(mut s, .Status, "IsPlayed")
+    assert listing(s).contains("&filters=IsFavorite,IsPlayed")
+    pick(mut s, .Video, "hd")
+    pick(mut s, .Video, "sd")
+    pick(mut s, .Video, "is3D")
+    pick(mut s, .Video, "Dvd")
+    pick(mut s, .Video, "BluRay")
+    pick(mut s, .Extras, "hasTrailer")
+    let sent = listing(s)
+    assert sent.contains("&isHd=false") && !sent.contains("isHd=true") && sent.contains("&is3D=true") && sent.contains("&videoTypes=Dvd,BluRay") && sent.contains("&hasTrailer=true")
+}
+
+test "what there is to pick is asked for once, and survives picking something meanwhile" {
+    let s = in_library(500)
+    tell(mut s, .ToggleMenu { menu: .Filters })
+    let page = s.pages[1].asking
+    assert s.menu is .Filters && request(s, .Choices { page, part: .Basics }).contains("/Items/Filters?userId=u1&parentId=lib&includeItemTypes=Movie")
+    pick(mut s, .Status, "IsPlayed")
+    assert s.menu is .Filters
+    answer(mut s, .Choices { page, part: .Basics }, 200, r#"{"Genres":["Drama","Comedy"],"Years":[1985,1999],"OfficialRatings":["PG"],"Tags":["heist"]}"#)
+    answer(mut s, .Choices { page, part: .Languages }, 200, r#"{"AudioLanguages":[{"Name":"English","Value":"eng"}],"SubtitleLanguages":[{"Name":"French","Value":"fre"},{"Name":null,"Value":null}]}"#)
+    assert s.pages[1].choices is .Loading
+    answer(mut s, .Choices { page, part: .Studios }, 200, r#"{"Items":[{"Id":"st1","Name":"Big Films"}]}"#)
+    assert s.pages[1].choices is .Known
+    assert offered(s.pages[1], .Genres, "") == "Comedy Drama " && offered(s.pages[1], .Years, "") == "1999 1985 " && offered(s.pages[1], .Studios, "") == "st1 "
+    assert offered(s.pages[1], .Audio, "") == "eng " && offered(s.pages[1], .Subtitles, "") == "fre " && offered(s.pages[1], .Genres, " DRA") == "Drama "
+    tell(mut s, .ToggleMenu { menu: .Filters })
+    tell(mut s, .ToggleMenu { menu: .Filters })
+    assert asked(s, "/Items/Filters?") == 1
+}
+
+test "parts of the filters menu without anything to pick stay out of it" {
+    let s = in_library(500)
+    assert !s.pages[1].open_facets().contains(.Genres) && s.pages[1].open_facets().contains(.Video) && !s.pages[1].open_facets().contains(.Airing)
 }
 
 test "filters the server failed to list can be asked for again" {
     let s = in_library(500)
-    tell(mut s, .ToggleMenu { menu: .Genres })
-    answer(mut s, .Choices { page: s.serial }, 500, "")
-    assert s.menu is .None && !s.notice.is_empty() && s.pages[1].error.is_empty() && shown(s.pages[1].items) == "a "
-    tell(mut s, .ToggleMenu { menu: .Genres })
-    assert asked(s, "/Items/Filters") == 2
+    tell(mut s, .ToggleMenu { menu: .Filters })
+    let page = s.pages[1].asking
+    answer(mut s, .Choices { page, part: .Basics }, 500, "")
+    answer(mut s, .Choices { page, part: .Languages }, 200, "{}")
+    answer(mut s, .Choices { page, part: .Studios }, 200, "{}")
+    assert !s.notice.is_empty() && s.pages[1].error.is_empty() && shown(s.pages[1].items) == "a "
+    tell(mut s, .ToggleMenu { menu: .Filters })
+    tell(mut s, .ToggleMenu { menu: .Filters })
+    assert asked(s, "/Items/Filters?") == 2
 }
 
 test "a genre lists films and shows from every library, and can be narrowed down" {
     let s = signed_in()
+    answer(mut s, .Views, 200, r#"{"Items":[{"Id":"v1","CollectionType":"movies"},{"Id":"v2","CollectionType":"tvshows"},{"Id":"v3","CollectionType":"playlists"}]}"#)
     tell(mut s, .OpenItem { id: "m", name: "M", kind: "Movie" })
     s.out = []
     tell(mut s, .OpenGenre { genre: "Action & Adventure" })
     let sent = listing(s)
     assert sent.contains("&genres=Action%20%26%20Adventure") && sent.contains("&recursive=true&includeItemTypes=Movie,Series") && !sent.contains("parentId")
-    let page = s.serial
-    tell(mut s, .ToggleMenu { menu: .Years })
-    assert request(s, .Choices { page }).contains("/Years?userId=u1")
-    answer(mut s, .Choices { page }, 200, r#"{"Items":[{"Name":"2001"},{"Name":"1985"},{"Name":"Unknown"},{"Name":"2010"}],"TotalRecordCount":4}"#)
-    assert s.pages[2].years == [2010, 2001, 1985]
-    tell(mut s, .PickYear { year: 1985 })
+    tell(mut s, .ToggleMenu { menu: .Filters })
+    // years and age ratings come one library at a time.
+    assert asked(s, "/Items/Filters?") == 2 && asked(s, "/Items/Filters?userId=u1&parentId=v2") == 1 && !s.pages[2].facets().contains(.Genres)
+    let page = s.pages[2].asking
+    answer(mut s, .Choices { page, part: .Basics }, 200, r#"{"Years":[1985,2001]}"#)
+    answer(mut s, .Choices { page, part: .Basics }, 200, r#"{"Years":[2001,2010]}"#)
+    assert offered(s.pages[2], .Years, "") == "2010 2001 1985 "
+    pick(mut s, .Years, "1985")
     assert listing(s).contains("&genres=Action") && listing(s).contains("&years=1985")
+    tell(mut s, .ClearFilters)
+    assert listing(s).contains("&genres=Action") && !listing(s).contains("years=")
     // its order isn't a library's to remember.
     tell(mut s, .SortBy { sort: .Rating })
     assert s.saved.servers[0].users[0].sorts.is_empty()
     tell(mut s, .GoBack)
     assert s.pages.len() == 2 && s.pages[1].title == "M"
+}
+
+test "a show library can list its episodes, with an order of their own" {
+    let s = signed_in()
+    tell(mut s, .OpenLibrary { id: "tv", name: "Shows", kind: "tvshows" })
+    pick(mut s, .Airing, "Ended")
+    assert listing(s).contains("&seriesStatus=Ended") && !listing(s).contains("isMissing")
+    tell(mut s, .SortBy { sort: .Played })
+    assert listing(s).contains("sortBy=SeriesDatePlayed,SortName")
+    tell(mut s, .ShowEpisodes { on: true })
+    assert listing(s).contains("includeItemTypes=Episode") && listing(s).contains("sortBy=SeriesSortName,SortName&sortOrder=Ascending") && listing(s).contains("&isMissing=false") && !listing(s).contains("seriesStatus")
+    pick(mut s, .Episodes, "missing")
+    assert listing(s).contains("&isMissing=true&isUnaired=false")
+    pick(mut s, .Episodes, "unaired")
+    pick(mut s, .Episodes, "special")
+    assert listing(s).contains("&isMissing=true&parentIndexNumber=0")
+    pick(mut s, .Episodes, "missing")
+    assert listing(s).contains("&isUnaired=true") && !listing(s).contains("isMissing")
+    tell(mut s, .SortBy { sort: .Plays })
+    assert listing(s).contains("sortBy=PlayCount,SortName")
+    tell(mut s, .ShowEpisodes { on: false })
+    assert listing(s).contains("sortBy=SeriesDatePlayed,SortName") && s.saved.servers[0].users[0].sorts.len() == 2
+}
+
+test "favorites can be sorted and narrowed down, and stay favorites" {
+    let s = signed_in()
+    tell(mut s, .OpenFavorites)
+    pick(mut s, .Status, "IsUnplayed")
+    tell(mut s, .SortBy { sort: .Runtime })
+    assert listing(s).contains("&filters=IsUnplayed,IsFavorite") && listing(s).contains("sortBy=Runtime,SortName&sortOrder=Ascending")
+    assert !offered(s.pages[1], .Status, "").contains("IsFavorite")
+    tell(mut s, .GoHome)
+    tell(mut s, .OpenFavorites)
+    assert listing(s).contains("sortBy=Runtime") && listing(s).contains("&filters=IsFavorite")
+}
+
+test "a random order stays put when coming back to it" {
+    let s = in_library(500)
+    tell(mut s, .SortBy { sort: .Random })
+    assert listing(s).contains("sortBy=Random&")
+    answer(mut s, .PageItems { page: s.serial }, 200, r#"{"Items":[{"Id":"c"},{"Id":"a"},{"Id":"b"}],"TotalRecordCount":500}"#)
+    let page = s.serial
+    tell(mut s, .OpenItem { id: "a", name: "A", kind: "Movie" })
+    s.out = []
+    tell(mut s, .GoBack)
+    assert request(s, .PageItems { page }).contains("ids=c,a,b")
+    answer(mut s, .PageItems { page }, 200, r#"{"Items":[{"Id":"a","UserData":{"Played":true}},{"Id":"c"}],"TotalRecordCount":2}"#)
+    assert shown(s.pages[1].items) == "c a " && s.pages[1].items[1].played() && s.pages[1].total == 500
+    tell(mut s, .SortBy { sort: .Random })
+    assert listing(s).contains("sortBy=Random&")
 }

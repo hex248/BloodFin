@@ -47,7 +47,8 @@ pub fn State.open_library(mut s: State, id: str, name: str, kind: str) {
 
 pub fn State.open_simple(mut s: State, kind: PageKind, title: str) {
     if !s.pages.is_empty() && s.pages[s.pages.len() - 1].kind == kind { return }
-    s.open_top(Page { serial: 0, kind, title: title.clone(), loading: !(kind is .Search | .Settings) })
+    let (sort, reversed) = if kind is .Favorites { s.sort_of("favorites") } else { (Sort.Name, false) }
+    s.open_top(Page { serial: 0, kind, title: title.clone(), loading: !(kind is .Search | .Settings), sort, reversed })
 }
 
 pub fn State.open_item(mut s: State, id: str, name: str, kind: str) {
@@ -109,7 +110,7 @@ pub fn State.load_page(mut s: State, at: u64) {
     s.pages[at].error = ""
     match s.pages[at].kind {
         .Home => s.load_home(at)
-        .Library => s.get(.PageItems { page }, library_path(s.pages[at], user))
+        .Library | .Favorites => s.get(.PageItems { page }, library_path(s.pages[at], user))
         .Search => {
             let query = s.pages[at].query.trim()
             if query.is_empty() {
@@ -121,24 +122,35 @@ pub fn State.load_page(mut s: State, at: u64) {
             s.pages[at].loading = true
             s.get(.PageItems { page }, "/Items?userId=$user&recursive=true&startIndex=${s.pages[at].start}&limit=$PAGE_SIZE&searchTerm=${bloodfin.api.escape(query)}&includeItemTypes=Movie,Series,Episode,BoxSet,Playlist,Video&$CARD_FIELDS")
         }
-        .Favorites => s.get(.PageItems { page }, "/Items?userId=$user&recursive=true&startIndex=${s.pages[at].start}&limit=$PAGE_SIZE&filters=IsFavorite&sortBy=SortName&includeItemTypes=Movie,Series,Episode,BoxSet,Playlist,Video&$CARD_FIELDS")
         .Detail => s.get(.Detail { page }, "/Items/$id?userId=$user")
         .Settings => { s.pages[at].loading = false }
     }
 }
 
-priv fn library_path(page: Page, user: str) -> str {
-    let (types, recursive) = match page.of {
-        "movies" => ("Movie", true)
-        "tvshows" => ("Series", true)
-        "boxsets" => ("BoxSet", true)
-        "playlists" => ("Playlist", true)
-        "genre" => ("Movie,Series", true)
-        _ => ("", false)
+/// The kinds of things a listing has, from anywhere inside it. Empty is whatever is directly in a folder.
+priv fn item_types(page: Page) -> str {
+    if page.kind is .Favorites { return "Movie,Series,Episode,BoxSet,Playlist,Video" }
+    match page.of {
+        "movies" => "Movie"
+        "tvshows" => if page.episodes { "Episode" } else { "Series" }
+        "boxsets" => "BoxSet"
+        "playlists" => "Playlist"
+        "genre" => "Movie,Series"
+        _ => ""
     }
+}
+
+priv fn library_path(page: Page, user: str) -> str {
+    if page.sort is .Random && !page.items.is_empty() {
+        // the same ones again, or coming back to the page would shuffle it.
+        let ids: Vec<str> = []
+        for x in page.items { ids.push(x.id.clone()) }
+        return "/Items?userId=$user&ids=${std.text.join(ids, ",")}&$CARD_FIELDS"
+    }
+    let types = item_types(page)
     let within = if page.id.is_empty() { "" } else { "&parentId=${page.id}" }
     let path = "/Items?userId=$user$within&startIndex=${page.start}&limit=$PAGE_SIZE&${listing_query(page)}&$CARD_FIELDS"
-    if recursive { path.push("&recursive=true&includeItemTypes=$types") }
+    if !types.is_empty() { path.push("&recursive=true&includeItemTypes=$types") }
     path
 }
 
@@ -191,13 +203,6 @@ pub fn State.replace_listing(mut s: State, at: u64, start: u64) {
     s.pages[at].items = []
     s.pages[at].loading = true
     s.load_page(at)
-}
-
-pub fn State.show_only(mut s: State, filter: Filter) {
-    let at = s.pages.len() - 1
-    if s.pages[at].filter == filter { return }
-    s.pages[at].filter = filter
-    s.replace_listing(at, 0)
 }
 
 pub fn State.search(mut s: State, text: str) {
@@ -328,14 +333,14 @@ pub fn State.on_page_answer(mut s: State, tag: Tag, status: i64, body: [u8]) -> 
             s.on_marked(mark, status)
             return true
         }
-        .Row { page, .. } | .PageItems { page } | .Detail { page } | .Seasons { page } | .Episodes { page, .. } | .Similar { page } | .Choices { page } => page
+        .Row { page, .. } | .PageItems { page } | .Detail { page } | .Seasons { page } | .Episodes { page, .. } | .Similar { page } => page
+        .Choices { page, part } => {
+            for at in 0..s.pages.len() { if s.pages[at].asking == page { s.on_choices(at, part, status, body) } }
+            return true
+        }
         _ => return false
     }
     let .Some(at) = s.page(serial) else { return true }
-    if tag is .Choices { .. } {
-        s.on_choices(at, status, body)
-        return true
-    }
     if status != 200 {
         if !(tag is .Similar { .. }) { s.pages[at].error = failure_text(status) }
         s.pages[at].loading = false
@@ -356,6 +361,10 @@ pub fn State.on_page_answer(mut s: State, tag: Tag, status: i64, body: [u8]) -> 
             // the viewer may have moved on to another season meanwhile.
             if tag is .Episodes { season, .. } && (season >= s.pages[at].seasons.len() || s.pages[at].seasons[season].id != s.pages[at].season) { return true }
             let answer = read_items(body)
+            if s.pages[at].sort is .Random && !s.pages[at].items.is_empty() {
+                s.pages[at].items = in_order_of(s.pages[at].items, answer.items)
+                return true
+            }
             s.pages[at].total = std.num.max(answer.total_record_count, 0).to_u64()
             // what was on the last page can be gone by the time it is loaded again.
             if answer.items.is_empty() && s.pages[at].start > 0 && s.pages[at].total <= s.pages[at].start {
@@ -381,6 +390,13 @@ pub fn State.on_page_answer(mut s: State, tag: Tag, status: i64, body: [u8]) -> 
         _ => {}
     }
     true
+}
+
+/// The newer version of each item that is still there, in the same order as before.
+priv fn in_order_of(before: Vec<bloodfin.api.Item>, now: Vec<bloodfin.api.Item>) -> Vec<bloodfin.api.Item> {
+    let out: Vec<bloodfin.api.Item> = []
+    for old in before { for item in now { if item.id == old.id { out.push(item.clone()) } } }
+    out
 }
 
 /// Search results with whole films and shows ahead of single episodes.

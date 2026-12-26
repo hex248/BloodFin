@@ -22,10 +22,15 @@ pub enum Msg {
     ShiftRow { row: u64, by: i64 }
     Turn { by: i64 }
     SortBy { sort: Sort }
-    ShowOnly { filter: Filter }
+    /// Adds a filter, or takes it away again.
+    TogglePick { pick: Pick }
+    ClearFilters
+    OpenFacet { facet: Facet }
+    /// Looks for something to filter by.
+    FindChoice { text: str }
+    /// The episodes of a library instead of its shows.
+    ShowEpisodes { on: bool }
     PickSeason { id: str }
-    PickGenre { genre: str }
-    PickYear { year: i64 }
     PickLetter { letter: str }
     ChoosePlaylist { id: str, name: str }
     AddToPlaylist { id: str, name: str }
@@ -116,12 +121,15 @@ pub enum Msg {
 
 @derive(Copy, Eq) pub enum Direction { Left, Right, Up, Down }
 /// Menus of the top bar; `Libraries` lists the ones that don't fit in it.
-@derive(Copy, Eq) pub enum Menu { None, Accounts, Libraries, Genres, Years, Letters, Playlists }
+@derive(Copy, Eq) pub enum Menu { None, Accounts, Libraries, Filters, Letters, Sorting, Playlists }
 @derive(Copy, Eq) pub enum Panel { None, Audio, Subtitles, SubtitleLook, Chapters, Settings, Quality, Speed, Version }
-@derive(std.Json, Copy, Eq) pub enum Sort { Name, Added, Released, Rating }
-/// Whether the genres and years to choose from are here yet.
+@derive(std.Json, Copy, Eq) pub enum Sort { Name, Added, Released, Rating, Critics, Played, Plays, Parental, Runtime, Updated, Folders, Random }
+/// What a listing can be narrowed down by.
+@derive(Copy, Eq) pub enum Facet { Status, Airing, Episodes, Genres, Years, Ratings, Studios, Tags, Video, Extras, Audio, Subtitles }
+/// The server lists what there is to pick in parts.
+@derive(Copy, Eq) pub enum ChoicePart { Basics, Languages, Studios }
+/// Whether what there is to pick is here yet.
 @derive(Copy, Eq) pub enum Known { Unknown, Loading, Known }
-@derive(Copy, Eq) pub enum Filter { All, Unplayed, Favorites }
 @derive(Copy, Eq) pub enum Screen { Starting, Accounts, AddServer, SignIn, Main }
 @derive(Copy, Eq) pub enum PageKind { Home, Library, Search, Favorites, Detail, Settings }
 
@@ -143,8 +151,8 @@ pub enum Tag {
     /// `season` is its place in the page's list.
     Episodes { page: u64, season: u64 }
     Similar { page: u64 }
-    /// The genres and years of a library.
-    Choices { page: u64 }
+    /// What a listing can be narrowed down by.
+    Choices { page: u64, part: ChoicePart }
     /// Something random, asked for on `page`.
     Rolled { page: u64 }
     Playlists { adding: u64 }
@@ -218,13 +226,20 @@ pub struct Page {
     pub sort: Sort = .Name
     /// The other way round from how it is usually sorted.
     pub reversed: bool = false
-    pub filter: Filter = .All
+    /// The one genre this page is about.
     pub genre: str = ""
-    pub year: i64 = 0
+    pub picked: Vec<Pick> = []
+    /// Listing the episodes of a library instead of its shows.
+    pub episodes: bool = false
     pub letter: str = ""
     pub choices: Known = .Unknown
-    pub genres: Vec<str> = []
-    pub years: Vec<i64> = []
+    /// What the server says there is to pick.
+    pub listed: Vec<Pick> = []
+    /// Which answers about that belong here.
+    pub asking: u64 = 0
+    /// How many of its answers are still to come, and whether one failed.
+    pub awaited: u64 = 0
+    pub missed: bool = false
     pub query: str = ""
     pub rows: Vec<Row> = []
     pub item: Option<bloodfin.api.Item> = .None
@@ -391,6 +406,9 @@ pub struct State {
     pub focus: ui.Id = ui.NO_KEY
     /// A text field has the keyboard, so arrows belong to it.
     pub typing: bool = false
+    /// The open part of the filters menu, and what is typed in its search box.
+    pub facet: Option<Facet> = .None
+    pub find: str = ""
     /// The control that had focus in the last frame.
     pub focused: ui.Id = ui.NO_KEY
     /// Whether the page is scrolled away from its top.

@@ -4,35 +4,54 @@ namespace bloodfin
 priv const LETTERS: [str; 27] = ["#", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z"]
 priv const GROUP_GAP: f32 = 14.0
 
+/// Longer lists get a search box, and only show this many at a time.
+priv const FIND_FROM: u64 = 12
+priv const MOST_SHOWN: u64 = 150
+
 priv struct FilterChip {
     key: str
     label: str
     after: str = ""
-    on: bool
+    on: bool = false
     /// First of its group, so set apart from the one before.
     leads: bool = false
     msg: Msg
 }
 
+/// Something picked in the menu, without the buttons it has of its own.
+priv fn is_extra(x: Pick) -> bool { !(x.value is "IsUnplayed" | "IsFavorite") }
+
 priv fn filter_chips(page: Page) -> Vec<FilterChip> {
     let down = bloodfin.icon.CHEVRON_DOWN
-    let way = if page.ascending() { bloodfin.icon.ARROW_UP } else { bloodfin.icon.ARROW_DOWN }
-    let chips: Vec<FilterChip> = [
-        FilterChip { key: "all", label: "All", on: page.filter is .All, msg: .ShowOnly { filter: .All } }
-        FilterChip { key: "unplayed", label: "Unwatched", on: page.filter is .Unplayed, msg: .ShowOnly { filter: .Unplayed } }
-        FilterChip { key: "liked", label: "Favorites", on: page.filter is .Favorites, msg: .ShowOnly { filter: .Favorites } }
-    ]
-    if page.has_genres() {
-        chips.push(FilterChip { key: "genre", label: if page.genre.is_empty() { "Genre" } else { page.genre.clone() }, after: down.clone(), on: !page.genre.is_empty(), leads: true, msg: .ToggleMenu { menu: .Genres } })
+    let chips: Vec<FilterChip> = []
+    if page.of == "tvshows" {
+        chips.push(FilterChip { key: "shows", label: "Shows", on: !page.episodes, msg: .ShowEpisodes { on: false } })
+        chips.push(FilterChip { key: "episodes", label: "Episodes", on: page.episodes, msg: .ShowEpisodes { on: true } })
     }
-    if page.has_years() {
-        chips.push(FilterChip { key: "year", label: if page.year == 0 { "Year" } else { "${page.year}" }, after: down.clone(), on: page.year != 0, leads: !page.has_genres(), msg: .ToggleMenu { menu: .Years } })
+    for x in page.picks_of(.Status, "") {
+        if is_extra(x) { continue }
+        chips.push(FilterChip { key: x.value.clone(), label: x.name.clone(), on: page.has(.Status, x.value), leads: x.value == "IsUnplayed" && page.of == "tvshows", msg: .TogglePick { pick: x.clone() } })
     }
-    chips.push(FilterChip { key: "letter", label: if page.letter.is_empty() { "A-Z" } else { page.letter.clone() }, after: down, on: !page.letter.is_empty(), leads: !page.has_years(), msg: .ToggleMenu { menu: .Letters } })
-    for (key, label, sort) in [("name", "Name", Sort.Name), ("added", "Added", Sort.Added), ("released", "Released", Sort.Released), ("rating", "Rating", Sort.Rating)] {
-        let on = page.sort == sort
-        chips.push(FilterChip { key: key.clone(), label: label.clone(), after: if on { way.clone() } else { "" }, on, leads: sort is .Name, msg: .SortBy { sort } })
+    let count: u64 = 0
+    for x in page.picked { if is_extra(x) { count += 1 } }
+    chips.push(FilterChip { key: "filters", label: if count == 0 { "Filters" } else { "Filters: $count" }, after: down.clone(), on: count > 0, leads: true, msg: .ToggleMenu { menu: .Filters } })
+    if page.has_letters() {
+        chips.push(FilterChip { key: "letter", label: if page.letter.is_empty() { "A-Z" } else { page.letter.clone() }, after: down, on: !page.letter.is_empty(), msg: .ToggleMenu { menu: .Letters } })
     }
+    let way = if page.sort is .Random { bloodfin.icon.SHUFFLE } else if page.ascending() { bloodfin.icon.ARROW_UP } else { bloodfin.icon.ARROW_DOWN }
+    chips.push(FilterChip { key: "sort", label: "Sort: ${page.sort_name(page.sort)}", after: way, leads: true, msg: .ToggleMenu { menu: .Sorting } })
+    chips
+}
+
+/// One button for each thing picked, to take it away again.
+priv fn picked_chips(page: Page) -> Vec<FilterChip> {
+    let chips: Vec<FilterChip> = []
+    for x in page.picked {
+        if !is_extra(x) { continue }
+        let label = match x.facet { .Audio => "Audio: ${x.name}", .Subtitles => "Subtitles: ${x.name}", .Extras => "With ${std.text.lower(x.name)}", _ => x.name.clone() }
+        chips.push(FilterChip { key: "${x.facet.title()}-${x.value}", label, after: bloodfin.icon.X, msg: .TogglePick { pick: x.clone() } })
+    }
+    if !chips.is_empty() { chips.push(FilterChip { key: "clear", label: "Clear all", msg: .ClearFilters }) }
     chips
 }
 
@@ -50,10 +69,17 @@ pub fn filters_width(page: Page, mut v: ui.View<Msg>) -> f32 {
 }
 
 /// The buttons, on as many lines as it takes to fit `room`.
-pub fn draw_filters(page: Page, room: f32, mut v: ui.View<Msg>) {
-    let chips = filter_chips(page)
+pub fn draw_filters(page: Page, room: f32, mut v: ui.View<Msg>) { draw_chips("filters", filter_chips(page), room, mut v) }
+
+/// What the listing is narrowed down to, if anything.
+pub fn draw_picked(page: Page, room: f32, mut v: ui.View<Msg>) {
+    let chips = picked_chips(page)
+    if !chips.is_empty() { draw_chips("picked", chips, room, mut v) }
+}
+
+priv fn draw_chips(key: str, chips: Vec<FilterChip>, room: f32, mut v: ui.View<Msg>) {
     let from: u64 = 0
-    v.col("filters", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+    v.col(key, ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
         for end in line_ends(chip_widths(chips, mut v), 8.0, room) {
             v.row_at("line", from, ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 for i in from..end {
@@ -79,19 +105,69 @@ priv fn menu_note(mut v: ui.View<Msg>, key: str, text: str) {
     v.row(key, ui.Box { pad: ui.Insets.xy(10.0, 12.0) }) { mut v => paragraph(mut v, "text", text, 270.0, 3, ink(13.5, REGULAR, FAINT)) }
 }
 
-pub fn draw_genres_menu(s: State, page: Page, mut v: ui.View<Msg>) {
+pub fn draw_sort_menu(s: State, page: Page, mut v: ui.View<Msg>) {
     popover(s, 270.0, .End, mut v) { mut v =>
-        choice_row(mut v, "any", "Any genre", page.genre.is_empty(), .PickGenre { genre: "" })
-        if page.choices is .Loading { menu_note(mut v, "wait", "Loading…") }
-        for genre in page.genres { choice_row(mut v, "g-$genre", genre, genre == page.genre, .PickGenre { genre: genre.clone() }) }
+        for sort in page.sorts() {
+            let name = page.sort_name(sort)
+            menu_row(mut v, name, .SortBy { sort }) { mut v =>
+                line(mut v, "label", name, 190.0, ink(14.0, MEDIUM, TEXT))
+                v.space()
+                if sort == page.sort {
+                    let way = if sort is .Random { bloodfin.icon.SHUFFLE } else if page.ascending() { bloodfin.icon.ARROW_UP } else { bloodfin.icon.ARROW_DOWN }
+                    words(mut v, "on", way, ink(16.0, ICONS, ACCENT_HOVER))
+                }
+            }
+            v.describe(if sort == page.sort { ui.SELECTED } else { 0 }, name)
+        }
     }
 }
 
-pub fn draw_years_menu(s: State, page: Page, mut v: ui.View<Msg>) {
-    popover(s, 270.0, .End, mut v) { mut v =>
-        choice_row(mut v, "any", "Any year", page.year == 0, .PickYear { year: 0 })
-        if page.choices is .Loading { menu_note(mut v, "wait", "Loading…") }
-        for year in page.years { choice_row(mut v, "y$year", "$year", year == page.year, .PickYear { year }) }
+/// What is picked in one part of the menu, to read without opening it.
+priv fn picked_names(page: Page, facet: Facet) -> str {
+    let names: Vec<str> = []
+    for x in page.picked { if x.facet == facet { names.push(x.name.clone()) } }
+    std.text.join(names, ", ")
+}
+
+pub fn draw_filters_menu(s: State, page: Page, mut v: ui.View<Msg>) {
+    popover(s, 380.0, .End, mut v) { mut v =>
+        for facet in page.open_facets() {
+            let open = s.facet == .Some(facet)
+            let title = facet.title()
+            menu_row(mut v, title, .OpenFacet { facet }) { mut v =>
+                words(mut v, "label", title, ink(14.0, SEMIBOLD, TEXT))
+                v.space()
+                if !open { words(mut v, "picked", fit(mut v, picked_names(page, facet), ui.Font.sized(13.0, REGULAR), 170.0), ink(13.0, REGULAR, ACCENT_HOVER)) }
+                words(mut v, "way", if open { bloodfin.icon.CHEVRON_DOWN } else { bloodfin.icon.CHEVRON_RIGHT }, ink(16.0, ICONS, MUTED))
+            }
+            if open { draw_facet(s, page, facet, mut v) }
+        }
+        if page.choices is .Loading { menu_note(mut v, "wait", "Loading more…") }
+        if !page.picked.is_empty() {
+            divider(mut v, "line")
+            wide_button(mut v, "clear", "Clear all", .Plain, .ClearFilters)
+        }
+    }
+}
+
+priv fn draw_facet(s: State, page: Page, facet: Facet, mut v: ui.View<Msg>) {
+    v.col("in-${facet.title()}", ui.Box { gap: 2.0, pad: ui.Insets { left: 10.0, bottom: 8.0 } }) { mut v =>
+        if page.picks_of(facet, "").len() >= FIND_FROM {
+            v.col("find", ui.Box { pad: ui.Insets { bottom: 6.0, right: 4.0 } }) { mut v => input(mut v, "text", "Find", s.find, false) { move text => .FindChoice { text } } }
+        }
+        let found = page.picks_of(facet, s.find)
+        if found.is_empty() { menu_note(mut v, "none", "Nothing matches.") }
+        for i in 0..std.num.min(found.len(), MOST_SHOWN) {
+            let x = found[i].clone()
+            let on = page.has(facet, x.value)
+            menu_row(mut v, "c-${x.value}", .TogglePick { pick: x.clone() }) { mut v =>
+                line(mut v, "label", x.name, 280.0, ink(14.0, MEDIUM, if on { TEXT } else { MUTED }))
+                v.space()
+                if on { words(mut v, "on", bloodfin.icon.CHECK, ink(16.0, ICONS, ACCENT_HOVER)) }
+            }
+            v.describe(if on { ui.SELECTED } else { 0 }, x.name)
+        }
+        if found.len() > MOST_SHOWN { menu_note(mut v, "more", "${found.len() - MOST_SHOWN} more. Type above to find them.") }
     }
 }
 
