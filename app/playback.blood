@@ -429,7 +429,7 @@ pub fn State.seek_to(mut s: State, ms: i64) {
     // some files don't say how long they are.
     let to = if s.play.duration_ms > 0 { std.num.clamp(ms, 0, std.num.max(s.play.duration_ms - 1000, 0)) } else { std.num.max(ms, 0) }
     s.play.position_ms = to
-    s.push(.Command { words: ["seek", "${to / 1000}.${three_digits(to % 1000)}", "absolute"] })
+    s.push(.Seek { ms: to })
     s.push(.MediaProgress { seeked: true })
     s.play.report_at_ms = s.now_ms
 }

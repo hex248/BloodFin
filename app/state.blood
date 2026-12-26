@@ -177,6 +177,7 @@ pub enum Effect {
     PlayerOpen
     PlayerClose
     Load { url: str, auth: str, title: str, start_ms: u64 }
+    Seek { ms: i64 }
     Command { words: Vec<str> }
     Set { name: str, value: str }
     MediaShow { title: str, subtitle: str, art: str, duration_ms: u64, flags: u32 }

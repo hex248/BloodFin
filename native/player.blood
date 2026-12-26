@@ -14,6 +14,7 @@ pub extern service PlayerHost {
     fn fd() -> i32 = "bf_player_fd"
     fn state(mut out: [i64]) -> () = "bf_player_state"
     fn load(url: [u8], auth: [u8], title: [u8], start_ms: u64) -> u32 = "bf_player_load"
+    fn seek(ms: u64) -> () = "bf_player_seek"
     fn command(words: [u8]) -> u32 = "bf_player_command"
     fn set(name: [u8], value: [u8]) -> u32 = "bf_player_set"
     fn get(name: [u8], mut out: [u8]) -> u64 = "bf_player_get"

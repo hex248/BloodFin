@@ -190,6 +190,7 @@ priv fn perform(mut s: State, mut desk: Desk, handle: u64, info: ui.WindowInfo, 
         .Load { url, auth, title, start_ms } => {
             s.play.load = native.PlayerHost.load(std.bytes.of_str(url), std.bytes.of_str(auth), std.bytes.of_str(title), start_ms).to_i64()
         }
+        .Seek { ms } => native.PlayerHost.seek(ms.to_u64())
         .Command { words } => {
             let joined: Vec<u8> = []
             for i in 0..words.len() {

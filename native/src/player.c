@@ -18,6 +18,7 @@ typedef struct {
     mpv_handle *mpv;
     BfThread    event_thread;
     bool        event_started, video_started;
+    bool        converted; // the newest load is a stream the server converts. ui thread only.
 
     BfMutex mu;
     // guarded by mu.
@@ -244,6 +245,40 @@ void bf_player_state(int64_t *out, size_t len) {
     bf_unlock(&p->mu);
 }
 
+// converted streams are HLS, which mpv can't seek to the very start of: the seek fails, and playback
+// goes on from wherever the download had got to.
+enum { HLS_FIRST_MS = 100 };
+
+// mpv 0.34 and older come with an ffmpeg that lands on the first keyframe after the place it was
+// asked for. asking for an earlier one leaves mpv to skip the rest. longer than keyframes are apart.
+#if MPV_CLIENT_API_VERSION < MPV_MAKE_VERSION(2, 0)
+enum { HLS_LEAD_MS = 12000 };
+#else
+enum { HLS_LEAD_MS = 0 };
+#endif
+
+static void seconds_text(char out[32], uint64_t ms) { snprintf(out, 32, "%llu.%03u", (unsigned long long)(ms / 1000), (unsigned)(ms % 1000)); }
+
+// how much earlier than `ms` mpv has the file read from.
+static void set_lead(Player *p, uint64_t ms) {
+    if (!HLS_LEAD_MS) return;
+    uint64_t lead = !p->converted ? 0 : ms < HLS_FIRST_MS + HLS_LEAD_MS ? ms - HLS_FIRST_MS : HLS_LEAD_MS;
+    char text[32];
+    seconds_text(text, lead);
+    mpv_set_property_string(p->mpv, "hr-seek-demuxer-offset", text);
+}
+
+void bf_player_seek(uint64_t ms) {
+    Player *p = g_player;
+    if (!p) return;
+    if (p->converted && ms < HLS_FIRST_MS) ms = HLS_FIRST_MS;
+    set_lead(p, ms);
+    char to[32];
+    seconds_text(to, ms);
+    const char *command[] = { "seek", to, "absolute", NULL };
+    mpv_command_async(p->mpv, 0, command);
+}
+
 uint32_t bf_player_load(const uint8_t *url, size_t url_len, const uint8_t *auth, size_t auth_len,
                         const uint8_t *title, size_t title_len, uint64_t start_ms) {
     Player *p = g_player;
@@ -259,8 +294,14 @@ uint32_t bf_player_load(const uint8_t *url, size_t url_len, const uint8_t *auth,
         mpv_command(p->mpv, clear);
         if (auth_len) mpv_command(p->mpv, append);
         mpv_set_property_string(p->mpv, "force-media-title", title_text);
-        char start[32];
-        snprintf(start, sizeof(start), "%llu.%03u", (unsigned long long)(start_ms / 1000), (unsigned)(start_ms % 1000));
+        p->converted = strstr(url_text, ".m3u8") != NULL;
+        // showing a few seconds twice is better than leaving them out.
+        if (p->converted && start_ms < HLS_FIRST_MS + HLS_LEAD_MS) start_ms = 0;
+        char start[32] = "none";
+        if (start_ms) {
+            set_lead(p, start_ms);
+            seconds_text(start, start_ms);
+        }
         mpv_set_property_string(p->mpv, "start", start);
         int resume = 0;
         mpv_set_property(p->mpv, "pause", MPV_FORMAT_FLAG, &resume);
