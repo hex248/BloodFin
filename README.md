@@ -159,7 +159,7 @@ blood test app
 - `native/`: C code for video (mpv), HTTP, the keyring, media keys and server discovery
 - `patches/`: changes to Blood's UI toolkit
 
-Settings and the account list are in `accounts.json`, in `~/.config/bloodfin`, `~/Library/Application Support/BloodFin` or `%APPDATA%\BloodFin`. Set `BLOODFIN_MPV_LOG=1` to see mpv's messages.
+Settings, the account list and the audio and subtitles picked for each show are in `accounts.json`, in `~/.config/bloodfin`, `~/Library/Application Support/BloodFin` or `%APPDATA%\BloodFin`. Set `BLOODFIN_MPV_LOG=1` to see mpv's messages.
 
 ## License and credits
 

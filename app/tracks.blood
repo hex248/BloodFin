@@ -1,0 +1,118 @@
+/// Remembering which audio and subtitles someone likes, and finding the same ones in another episode.
+namespace bloodfin
+
+/// More shows than anyone is in the middle of. The one picked for longest ago is forgotten first.
+priv const MOST_SHOWS: u64 = 500
+
+/// What a track is, rather than its number, which differs from one episode to the next.
+@derive(std.Json, Eq)
+pub struct Choice {
+    /// Subtitles were turned off, and the rest says nothing.
+    pub off: bool = false
+    pub language: str = ""
+    pub title: str = ""
+    pub channels: i64 = 0
+    pub forced: bool = false
+    pub hearing_impaired: bool = false
+    /// Its place among the tracks of its kind, for when nothing else tells them apart.
+    pub place: u64 = 0
+}
+
+/// What was picked by hand. Whatever wasn't is left to the server.
+@derive(std.Json)
+pub struct Choices {
+    pub audio: Option<Choice> = .None
+    pub subtitle: Option<Choice> = .None
+}
+
+@derive(std.Json)
+pub struct ShowChoices {
+    pub show: str
+    pub choices: Choices = Choices {}
+}
+
+pub fn Account.choices_for(a: Account, show: str) -> Choices {
+    for x in a.shows { if x.show == show { return x.choices.clone() } }
+    Choices {}
+}
+
+/// Remembers the choices for a show, as the newest of all.
+pub fn Account.remember(mut a: Account, show: str, choices: Choices) {
+    let rest = a.shows.clone().filter { x => x.show != show }
+    let from = if rest.len() >= MOST_SHOWS { rest.len() + 1 - MOST_SHOWS } else { 0 }
+    a.shows = []
+    for i in from..rest.len() { a.shows.push(rest[i].clone()) }
+    a.shows.push(ShowChoices { show: show.clone(), choices: choices.clone() })
+}
+
+/// Describes the track numbered `index`, or subtitles being off when there is none.
+pub fn describe_track(streams: Vec<bloodfin.api.Stream>, index: i64) -> Choice {
+    for i in 0..streams.len() { if streams[i].index == index { return described(streams[i], i) } }
+    Choice { off: true }
+}
+
+priv fn described(x: bloodfin.api.Stream, place: u64) -> Choice {
+    Choice {
+        language: std.text.lower(x.language.clone() ?? ""), title: std.text.lower(x.title.clone() ?? "").trim().clone()
+        channels: x.channels ?? 0, forced: x.is_forced, hearing_impaired: x.is_hearing_impaired, place
+    }
+}
+
+/// The index of the track most like `wanted`, or nothing when none is close enough.
+pub fn find_track(streams: Vec<bloodfin.api.Stream>, wanted: Choice) -> Option<i64> {
+    if wanted.off { return .Some(-1) }
+    let best: Option<i64> = .None
+    let best_score: i64 = -1
+    for i in 0..streams.len() {
+        let x = described(streams[i], i)
+        if x.language != wanted.language || is_commentary(x) != is_commentary(wanted) { continue }
+        // all of the dialogue is not what someone who wanted only the foreign parts asked for.
+        if wanted.forced && !x.forced { continue }
+        let score: i64 = 0
+        if x.forced == wanted.forced { score += 16 }
+        if x.title == wanted.title { score += 8 }
+        if x.hearing_impaired == wanted.hearing_impaired { score += 4 }
+        if x.channels == wanted.channels { score += 2 }
+        if x.place == wanted.place { score += 1 }
+        if score > best_score {
+            best_score = score
+            best = .Some(streams[i].index)
+        }
+    }
+    best
+}
+
+priv fn is_commentary(x: Choice) -> bool { x.title.contains("commentary") }
+
+// while playing
+
+priv fn State.account(s: State) -> Option<(u64, u64)> {
+    let .Some(server) = s.saved.server(s.session.server) else { return .None }
+    let .Some(user) = s.saved.servers[server].user(s.session.user) else { return .None }
+    .Some((server, user))
+}
+
+/// What to look for in the current item: what was picked for its show, or else earlier in the same queue.
+pub fn State.wanted_tracks(s: State) -> Choices {
+    let earlier = s.play.picked.clone()
+    let .Some(show) = s.play.item.series_id.clone() else { return earlier }
+    let .Some((server, user)) = s.account() else { return earlier }
+    let kept = s.saved.servers[server].users[user].choices_for(show)
+    if kept.audio is .None { kept.audio = earlier.audio.clone() }
+    if kept.subtitle is .None { kept.subtitle = earlier.subtitle.clone() }
+    kept
+}
+
+/// Notes that the current track of a kind, "Audio" or "Subtitle", was picked by hand.
+pub fn State.remember_track(mut s: State, kind: str) {
+    let streams = s.streams(kind)
+    if kind == "Audio" { s.play.picked.audio = .Some(describe_track(streams, s.play.audio ?? -1)) } else {
+        s.play.picked.subtitle = .Some(describe_track(streams, s.play.subtitle ?? -1))
+    }
+    let .Some(show) = s.play.item.series_id.clone() else { return }
+    let .Some((server, user)) = s.account() else { return }
+    let choices = s.saved.servers[server].users[user].choices_for(show)
+    if kind == "Audio" { choices.audio = s.play.picked.audio.clone() } else { choices.subtitle = s.play.picked.subtitle.clone() }
+    s.saved.servers[server].users[user].remember(show, choices)
+    s.push(.Save)
+}

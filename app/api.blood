@@ -1,7 +1,7 @@
 /// The parts of Jellyfin's HTTP API that BloodFin uses.
 namespace bloodfin.api
 
-pub const VERSION: str = "0.3.4"
+pub const VERSION: str = "0.4.0"
 pub const TICKS_PER_MS: i64 = 10_000
 
 @derive(std.Json)
@@ -143,6 +143,11 @@ pub struct Stream {
     pub index: i64 = -1
     @std.Json(rename: "Type") pub kind: Option<str> = .None
     pub display_title: Option<str> = .None
+    pub language: Option<str> = .None
+    pub title: Option<str> = .None
+    pub channels: Option<i64> = .None
+    pub is_forced: bool = false
+    pub is_hearing_impaired: bool = false
     pub is_external: bool = false
     pub is_text_subtitle_stream: bool = false
     pub delivery_method: Option<str> = .None

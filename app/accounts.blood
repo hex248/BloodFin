@@ -8,6 +8,8 @@ pub struct Account {
     pub image_tag: str = ""
     /// Jellyfin ties a sign-in to a device, so each user on this machine gets their own.
     pub device_id: str
+    /// The audio and subtitles picked for each show, newest last.
+    pub shows: Vec<ShowChoices> = []
 }
 
 @derive(std.Json)
@@ -71,7 +73,9 @@ pub fn Saved.put_server(mut s: Saved, id: str, name: str, url: str) -> u64 {
 
 pub fn Saved.put_user(mut s: Saved, server: u64, move account: Account) {
     if s.servers[server].user(account.id) is .Some(at) {
+        let shows = s.servers[server].users[at].shows.clone()
         s.servers[server].users[at] = move account
+        s.servers[server].users[at].shows = move shows
     } else {
         s.servers[server].users.push(move account)
     }

@@ -23,7 +23,7 @@ pub struct PlayerReading {
 
 /// Starts an item. A show starts at its next unwatched episode.
 pub fn State.play(mut s: State, id: str, from_start: bool) {
-    s.begin(id, [], 0, from_start)
+    s.begin(id, [], 0, from_start, Choices {})
 }
 
 /// Plays a playlist or collection in order from one of its items.
@@ -33,10 +33,10 @@ pub fn State.play_all(mut s: State, from: u64) {
     for item in s.pages[at].items { ids.push(item.id.clone()) }
     if from >= ids.len() { return }
     let id = ids[from].clone()
-    s.begin(id, move ids, from, from > 0)
+    s.begin(id, move ids, from, from > 0, Choices {})
 }
 
-priv fn State.begin(mut s: State, id: str, move queue: Vec<str>, queue_at: u64, from_start: bool) {
+priv fn State.begin(mut s: State, id: str, move queue: Vec<str>, queue_at: u64, from_start: bool, picked: Choices) {
     if !s.play.active {
         s.push(.PlayerOpen)
         s.push(.Awake { on: true })
@@ -46,7 +46,7 @@ priv fn State.begin(mut s: State, id: str, move queue: Vec<str>, queue_at: u64, 
     s.menu = .None
     let (muted, speed) = (s.play.muted, s.play.speed)
     if s.play.subtitle_delay_ms != 0 { s.push(.Set { name: "sub-delay", value: "0" }) }
-    s.play = Playing { active: true, serial: s.serial, status: .Loading, queue: move queue, queue_at, stirred_ms: s.now_ms, muted, speed }
+    s.play = Playing { active: true, serial: s.serial, status: .Loading, queue: move queue, queue_at, stirred_ms: s.now_ms, muted, speed, picked: picked.clone() }
     if from_start { s.play.position_ms = START_OVER }
     s.get(.PlayItem { play: s.serial }, "/Items/$id?userId=${s.session.user}")
 }
@@ -179,21 +179,25 @@ priv fn State.on_stream(mut s: State, info: bloodfin.api.PlaybackInfo) {
     }
     let source = sources[0].clone()
     s.play.session = info.play_session_id.clone() ?? ""
-    if s.play.audio is .None { s.play.audio = source.default_audio_stream_index }
-    if s.play.subtitle is .None { s.play.subtitle = .Some(source.default_subtitle_stream_index ?? -1) }
+    s.play.source = move source
+    let changed = s.choose_tracks()
     let base = s.session.url.clone()
     let url = ""
-    if source.supports_direct_play && !s.play.convert {
+    if s.play.source.supports_direct_play && !s.play.convert {
         s.play.transcoding = false
-        url = "$base/Videos/${s.play.item.id}/stream?static=true&mediaSourceId=${source.id.clone() ?? ""}&playSessionId=${s.play.session}&tag=${source.etag.clone() ?? ""}"
-    } else if source.transcoding_url is .Some(path) {
+        url = "$base/Videos/${s.play.item.id}/stream?static=true&mediaSourceId=${s.play.source.id.clone() ?? ""}&playSessionId=${s.play.session}&tag=${s.play.source.etag.clone() ?? ""}"
+    } else if s.play.source.transcoding_url is .Some(path) {
         s.play.transcoding = true
+        if changed {
+            // a converted stream only has the tracks it was asked for.
+            s.request_stream()
+            return
+        }
         url = "$base$path"
     } else {
         s.fail_playback("The server can't convert this for playback.")
         return
     }
-    s.play.source = move source
     // converted streams carry their own key, so the header needn't follow wherever a playlist points.
     let auth = if url.contains("ApiKey=") || url.contains("api_key=") { "" } else {
         "Authorization: ${bloodfin.api.authorization(s.session.device, s.session.token)}"
@@ -202,6 +206,24 @@ priv fn State.on_stream(mut s: State, info: bloodfin.api.PlaybackInfo) {
         url, auth
         title: s.play.item.title(), start_ms: s.play.position_ms.to_u64()
     })
+}
+
+/// Settles on tracks for a stream nobody has picked any for. True when they aren't the server's choice.
+priv fn State.choose_tracks(mut s: State) -> bool {
+    let wanted = s.wanted_tracks()
+    let (audio, subtitle) = (s.play.source.default_audio_stream_index, s.play.source.default_subtitle_stream_index ?? -1)
+    let changed = false
+    if s.play.audio is .None {
+        s.play.audio = audio
+        if wanted.audio is .Some(like) && find_track(s.streams("Audio"), like) is .Some(index) { s.play.audio = .Some(index) }
+        if s.play.audio != audio { changed = true }
+    }
+    if s.play.subtitle is .None {
+        s.play.subtitle = .Some(subtitle)
+        if wanted.subtitle is .Some(like) && find_track(s.streams("Subtitle"), like) is .Some(index) { s.play.subtitle = .Some(index) }
+        if s.play.subtitle != .Some(subtitle) { changed = true }
+    }
+    changed
 }
 
 priv fn State.fail_playback(mut s: State, text: str) {
@@ -231,15 +253,19 @@ priv fn mpv_track(streams: Vec<bloodfin.api.Stream>, index: i64) -> Option<u64> 
 
 pub fn State.pick_audio(mut s: State, index: i64) {
     s.play.panel = .None
-    if s.play.audio == .Some(index) { return }
+    let same = s.play.audio == .Some(index)
     s.play.audio = .Some(index)
+    s.remember_track("Audio")
+    if same { return }
     if s.play.transcoding { s.request_stream() } else { s.apply_tracks() }
 }
 
 pub fn State.pick_subtitle(mut s: State, index: i64) {
     s.play.panel = .None
-    if s.play.subtitle == .Some(index) { return }
+    let same = s.play.subtitle == .Some(index)
     s.play.subtitle = .Some(index)
+    s.remember_track("Subtitle")
+    if same { return }
     if s.play.transcoding { s.request_stream() } else { s.apply_tracks() }
 }
 
@@ -481,18 +507,18 @@ pub fn State.skip_segment(mut s: State) {
 pub fn State.play_next(mut s: State) {
     if s.play.queue_at + 1 < s.play.queue.len() {
         let at = s.play.queue_at + 1
-        s.begin(s.play.queue[at].clone(), s.play.queue.clone(), at, true)
+        s.begin(s.play.queue[at].clone(), s.play.queue.clone(), at, true, s.play.picked.clone())
     } else if s.play.next is .Some(item) {
-        s.begin(item.id.clone(), [], 0, true)
+        s.begin(item.id.clone(), [], 0, true, s.play.picked.clone())
     }
 }
 
 pub fn State.play_previous(mut s: State) {
     if s.play.queue_at > 0 {
         let at = s.play.queue_at - 1
-        s.begin(s.play.queue[at].clone(), s.play.queue.clone(), at, true)
+        s.begin(s.play.queue[at].clone(), s.play.queue.clone(), at, true, s.play.picked.clone())
     } else if s.play.previous is .Some(item) {
-        s.begin(item.id.clone(), [], 0, true)
+        s.begin(item.id.clone(), [], 0, true, s.play.picked.clone())
     }
 }
 
