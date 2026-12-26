@@ -96,6 +96,94 @@ test "a failed request shows an error until the page is loaded again" {
     assert !s.pages[1].error.is_empty()
 }
 
+test "favorites and search results have pages too, and a new search starts at the first" {
+    let s = signed_in()
+    tell(mut s, .OpenFavorites)
+    answer(mut s, .PageItems { page: s.serial }, 200, r#"{"Items":[{"Id":"a"}],"TotalRecordCount":61}"#)
+    tell(mut s, .Turn { by: 1 })
+    let sent = request(s, .PageItems { page: s.serial })
+    assert sent.contains("filters=IsFavorite") && sent.contains("startIndex=60&")
+    tell(mut s, .OpenSearch)
+    tell(mut s, .Search { text: "film" })
+    answer(mut s, .PageItems { page: s.serial }, 200, r#"{"Items":[{"Id":"a"}],"TotalRecordCount":130}"#)
+    tell(mut s, .Turn { by: 1 })
+    let next = request(s, .PageItems { page: s.serial })
+    assert next.contains("searchTerm=film&") && next.contains("startIndex=60&")
+    tell(mut s, .Search { text: "films" })
+    assert request(s, .PageItems { page: s.serial }).contains("startIndex=0&")
+    tell(mut s, .Search { text: "" })
+    assert s.pages[1].total == 0
+}
+
+test "a page that has emptied makes way for the last one with something on it" {
+    let s = in_library(121)
+    tell(mut s, .Turn { by: 1 })
+    tell(mut s, .Turn { by: 1 })
+    answer(mut s, .PageItems { page: s.serial }, 200, r#"{"Items":[],"TotalRecordCount":120}"#)
+    assert s.pages[1].start == 60 && s.pages[1].loading && request(s, .PageItems { page: s.serial }).contains("startIndex=60&")
+    answer(mut s, .PageItems { page: s.serial }, 200, r#"{"Items":[],"TotalRecordCount":0}"#)
+    assert s.pages[1].start == 0
+    answer(mut s, .PageItems { page: s.serial }, 200, r#"{"Items":[],"TotalRecordCount":0}"#)
+    assert !s.pages[1].loading
+}
+
+test "going back from a folder leads to the one it is in" {
+    let s = signed_in()
+    tell(mut s, .OpenLibrary { id: "home", name: "Home videos", kind: "homevideos" })
+    tell(mut s, .OpenItem { id: "trips", name: "Trips", kind: "Folder" })
+    tell(mut s, .OpenItem { id: "paris", name: "Paris", kind: "Folder" })
+    assert s.pages.len() == 4 && request(s, .PageItems { page: s.serial }).contains("parentId=paris&")
+    tell(mut s, .GoBack)
+    assert s.pages[top(s)].id == "trips"
+    tell(mut s, .GoBack)
+    assert s.pages[top(s)].id == "home"
+}
+
+test "libraries the server failed to list are asked for again" {
+    let s = signed_in()
+    answer(mut s, .Views, 503, "")
+    assert s.views.is_empty() && !s.pages[0].error.is_empty()
+    tell(mut s, .Refresh)
+    assert asked(s, "/UserViews?") == 1 && s.pages[0].error.is_empty()
+    answer(mut s, .Views, 200, r#"{"Items":[{"Id":"v1","Name":"Films","CollectionType":"movies"}]}"#)
+    assert s.views.len() == 1 && asked(s, "/Items/Latest?") == 1
+    s.out = []
+    tell(mut s, .Refresh)
+    assert asked(s, "/UserViews?") == 0 && asked(s, "/Items/Latest?") == 1
+}
+
+priv fn opened(s: State) -> bloodfin.api.Item { s.pages[1].item.clone() ?? bloodfin.api.Item {} }
+
+test "a mark the server refuses is taken back" {
+    let s = signed_in()
+    tell(mut s, .OpenItem { id: "m", name: "M", kind: "Movie" })
+    answer(mut s, .Detail { page: s.serial }, 200, r#"{"Id":"m","Type":"Movie","UserData":{"PlaybackPositionTicks":600000000}}"#)
+    tell(mut s, .TogglePlayed { id: "m", on: true })
+    assert opened(s).played() && opened(s).position_ms() == 0
+    answer(mut s, .Marked { mark: s.serial }, 500, "")
+    assert !opened(s).played() && opened(s).position_ms() == 60_000 && s.notice.contains("mark this as watched")
+    s.notice = ""
+    tell(mut s, .ToggleFavorite { id: "m", on: true })
+    answer(mut s, .Marked { mark: s.serial }, 200, "{}")
+    assert opened(s).favorite() && s.notice.is_empty() && s.marks.is_empty()
+}
+
+test "two refused marks go back to how it all began" {
+    let s = signed_in()
+    tell(mut s, .OpenItem { id: "m", name: "M", kind: "Movie" })
+    answer(mut s, .Detail { page: s.serial }, 200, r#"{"Id":"m","Type":"Movie","UserData":{"IsFavorite":true}}"#)
+    tell(mut s, .ToggleFavorite { id: "m", on: false })
+    let first = s.serial
+    tell(mut s, .ToggleFavorite { id: "m", on: true })
+    tell(mut s, .ToggleFavorite { id: "m", on: false })
+    let last = s.serial
+    answer(mut s, .Marked { mark: first }, -7, "")
+    assert s.pages[1].item is .Some(waiting) && !waiting.favorite()
+    answer(mut s, .Marked { mark: first + 1 }, -7, "")
+    answer(mut s, .Marked { mark: last }, -7, "")
+    assert s.pages[1].item is .Some(item) && item.favorite() && s.marks.is_empty()
+}
+
 test "turning pages stops at both ends" {
     let s = in_library(121)
     tell(mut s, .Turn { by: -1 })

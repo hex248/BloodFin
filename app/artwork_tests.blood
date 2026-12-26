@@ -32,12 +32,43 @@ test "decode_picture answers without pixels for something that isn't a picture" 
     assert got.url == "u" && got.pixels.is_empty()
 }
 
-test "Gallery.take_missing asks for each picture once, even after it failed" {
+priv fn show(g: Gallery, url: str) { g.shown.with { mut list => list.push(Shown { url: url.clone(), w: 1, h: 1 }) } }
+
+test "Gallery.take_missing asks for each picture once, even after the server said it has none" {
     let g = Gallery.new()
     defer Gallery.close(move g)
-    for url in ["a", "b", "a"] { g.shown.with { mut list => list.push(Shown { url: url.clone(), w: 1, h: 1 }) } }
-    assert g.take_missing().len() == 2
-    g.fail("a")
-    g.shown.with { mut list => list.push(Shown { url: "a", w: 1, h: 1 }) }
-    assert g.take_missing().is_empty()
+    for url in ["a", "b", "a"] { show(g, url) }
+    assert g.take_missing(0).len() == 2
+    g.give_up("a")
+    show(g, "a")
+    assert g.take_missing(1_000_000).is_empty() && !g.is_waiting()
+}
+
+test "a picture that didn't arrive is asked for again, less and less often" {
+    let g = Gallery.new()
+    defer Gallery.close(move g)
+    let now: u64 = 1_000
+    show(g, "a")
+    assert g.take_missing(now).len() == 1
+    for wait in [RETRY_MS, RETRY_MS * 2, RETRY_MS * 4] {
+        g.fail("a", now)
+        assert g.is_waiting()
+        show(g, "a")
+        assert g.take_missing(now + wait - 1).is_empty()
+        now += wait
+        show(g, "a")
+        assert g.take_missing(now).len() == 1 && !g.is_waiting()
+        // it is on its way now, so once is enough.
+        show(g, "a")
+        assert g.take_missing(now).is_empty()
+    }
+    g.fail("a", now)
+    // nothing on screen needs it any more.
+    show(g, "b")
+    assert g.take_missing(now).len() == 1 && !g.is_waiting()
+}
+
+test "only failures that can pass are worth another try" {
+    for status in [-7i64, -28, 429, 500, 503] { assert worth_retrying(status) }
+    for status in [200i64, 400, 401, 404] { assert !worth_retrying(status) }
 }

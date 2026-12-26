@@ -40,3 +40,10 @@ test "clock shows hours only when there are some" {
 test "runtime rounds to whole minutes, at least one" {
     assert runtime(0) == "1m" && runtime(59 * 60_000) == "59m" && runtime(120 * 60_000) == "2h" && runtime(95 * 60_000) == "1h 35m"
 }
+
+test "line_ends starts a new line only when the next one doesn't fit" {
+    let widths: Vec<f32> = [40.0, 40.0, 40.0, 90.0, 200.0, 10.0]
+    assert line_ends(widths, 10.0, 140.0) == [3, 4, 5, 6]
+    assert line_ends(widths, 10.0, 139.0) == [2, 3, 4, 5, 6] && line_ends(widths, 10.0, 1000.0) == [6]
+    assert line_ends([], 10.0, 100.0).is_empty()
+}

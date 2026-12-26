@@ -60,6 +60,7 @@ priv struct Asked {
     max_streaming_bitrate: u64
     audio_stream_index: Option<i64> = .None
     subtitle_stream_index: Option<i64> = .None
+    enable_direct_play: Option<bool> = .None
     device_profile: AskedProfile
 }
 
@@ -68,14 +69,15 @@ priv struct Asked {
 priv struct AskedProfile { max_static_bitrate: u64 }
 
 test "playback_request is valid JSON with only the chosen tracks" {
-    let plain = std.json.decode<Asked>(playback_request("", 8_000_000, 1_500, .None, .None))?
+    let plain = std.json.decode<Asked>(playback_request("", false, 8_000_000, 1_500, .None, .None))?
     assert plain.start_time_ticks == 15_000_000 && plain.max_streaming_bitrate == 8_000_000 && plain.device_profile.max_static_bitrate == 8_000_000
     assert plain.audio_stream_index.is_none() && plain.subtitle_stream_index.is_none()
-    let chosen = std.json.decode<Asked>(playback_request("v2", 8_000_000, 0, .Some(2), .Some(-1)))?
+    let chosen = std.json.decode<Asked>(playback_request("v2", true, 8_000_000, 0, .Some(2), .Some(-1)))?
+    assert plain.enable_direct_play.is_none() && chosen.enable_direct_play == .Some(false)
     assert chosen.audio_stream_index == .Some(2) && chosen.subtitle_stream_index == .Some(-1)
 }
 
 test "authorization names the token only once there is one" {
     assert !authorization("d", "").contains("Token")
-    assert authorization("d", "t").ends_with(r#"DeviceId="d", Version="0.3.3", Token="t""#)
+    assert authorization("d", "t").ends_with(r#"DeviceId="d", Version="0.3.4", Token="t""#)
 }

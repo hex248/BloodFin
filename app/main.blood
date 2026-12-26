@@ -77,6 +77,7 @@ priv fn run(jobs: std.sync.Channel<DecodeJob>, done: std.sync.Channel<Decoded>) 
             sh.on_close(.CloseWindow)
             sh.fd(queue_fd, .Native)
             sh.fd(player_fd, .Player)
+            if st.pictures_missing { sh.every("pictures", std.time.millis(RETRY_MS.to_i64()), .Tick) }
             if st.play.active || !st.form.quick_code.is_empty() || !st.notice.is_empty() {
                 sh.every("tick", std.time.millis(500), .Tick)
             }
@@ -94,6 +95,7 @@ priv fn run(jobs: std.sync.Channel<DecodeJob>, done: std.sync.Channel<Decoded>) 
         take_step(mut s, mut r)
         settle(mut s, mut r, mut desk, mut g, jobs)
         if show_thumbnail(mut s, mut desk, mut r) { news = true }
+        s.pictures_missing = g.is_waiting()
         if news { r.invalidate(ui.app.MAIN) }
     }
     // the window may be gone, but a last report or a cleared token can still be on its way.
@@ -146,12 +148,12 @@ priv fn settle(mut s: State, mut r: ui.app.Runner<ui.app.Main, Msg>, mut desk: D
     }
     g.set_scale(info.scale)
     // the newest page comes first, from its top down.
-    let missing = g.take_missing()
+    let missing = g.take_missing(s.now_ms)
     for i in 0..missing.len() { desk.waiting.push(missing[missing.len() - 1 - i].clone()) }
     while !desk.waiting.is_empty() && desk.pictures.len() < PICTURES_AT_ONCE {
         let want = desk.waiting.pop() catch { std.NotFound { .. } => break }
         let id = native.HttpHost.start(b"GET", std.bytes.of_str(want.url), [], [], REQUEST_MS)
-        if id == 0 { g.fail(want.url) } else { desk.pictures.insert(id, want.clone()) }
+        if id == 0 { g.fail(want.url, s.now_ms) } else { desk.pictures.insert(id, want.clone()) }
     }
 }
 
@@ -223,7 +225,7 @@ priv fn drain_native(mut s: State, mut desk: Desk, mut g: Gallery, jobs: std.syn
                 if desk.pictures.remove(event.id) is .Some(want) {
                     if event.status == 200 {
                         let _ = jobs.send(DecodeJob { url: want.url.clone(), bytes: event.body.clone(), w: want.w, h: want.h })
-                    } else { g.fail(want.url) }
+                    } else if worth_retrying(event.status) { g.fail(want.url, s.now_ms) } else { g.give_up(want.url) }
                 } else if event.id == desk.sheet {
                     desk.sheet = 0
                     let url = desk.sheets.fetching()

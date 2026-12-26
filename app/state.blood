@@ -117,8 +117,13 @@ pub enum Tag {
     /// `season` is its place in the page's list.
     Episodes { page: u64, season: u64 }
     Similar { page: u64 }
+    /// A favorite or watched mark, by its `serial`.
+    Marked { mark: u64 }
     PlayItem { play: u64 }
     PlayNextUp { play: u64 }
+    /// A finished show starts over: its seasons, then the first episode of one.
+    PlaySeasons { play: u64 }
+    PlayFirst { play: u64 }
     PlaybackInfo { play: u64 }
     Segments { play: u64 }
     /// The chapters of a version, which is an item of its own.
@@ -182,6 +187,18 @@ pub struct Page {
 
 pub const PAGE_SIZE: u64 = 60
 
+@derive(Copy, Eq) pub enum MarkKind { Favorite, Played }
+
+/// A change shown before the server has agreed to it.
+pub struct Mark {
+    pub serial: u64
+    pub id: str
+    pub kind: MarkKind
+    pub on: bool
+    /// What to go back to if the server refuses.
+    pub before: bloodfin.api.UserData
+}
+
 /// Who is signed in, and how to talk to their server.
 pub struct Session {
     pub server: str = ""
@@ -232,6 +249,8 @@ pub struct Playing {
     pub source: bloodfin.api.Source = bloodfin.api.Source {}
     pub session: str = ""
     pub transcoding: bool = false
+    /// The file itself didn't play, so only a converted stream will do.
+    pub convert: bool = false
     pub audio: Option<i64> = .None
     pub subtitle: Option<i64> = .None
     pub load: i64 = 0
@@ -283,6 +302,9 @@ pub struct State {
     /// The server has said which libraries there are.
     pub views_loaded: bool = false
     pub pages: Vec<Page> = []
+    pub marks: Vec<Mark> = []
+    /// A picture on screen didn't arrive, and is worth asking for again.
+    pub pictures_missing: bool = false
     pub serial: u64 = 0
     pub menu: Menu = .None
     pub notice: str = ""
