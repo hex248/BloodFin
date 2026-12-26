@@ -128,3 +128,32 @@ pub fn draw_playlists_menu(s: State, mut v: ui.View<Msg>) {
         }
     }
 }
+
+/// What to do next to put a playlist in order.
+pub fn arrange_hint(page: Page) -> str {
+    for item in page.items {
+        if !page.edit.carrying.is_empty() && (item.playlist_item_id.clone() ?? "") == page.edit.carrying { return "Now click where “${item.title()}” should go." }
+    }
+    "Click a picture to pick it up, then click where it should go."
+}
+
+/// Stands in for the title and buttons of a playlist while it is being changed.
+pub fn draw_playlist_editor(s: State, page: Page, item: bloodfin.api.Item, w: f32, mut v: ui.View<Msg>) {
+    // on a focused button, Enter presses that button instead.
+    if s.typing { v.key(.Enter, ui.Mods {}, .FinishEditing) }
+    v.col("name", ui.Box { w: .Fixed(std.num.min(w, 460.0)) }) { mut v =>
+        input(mut v, "field", "Name", page.edit.name, false) { move text => .RenamePlaylist { text } }
+    }
+    if page.edit.asking {
+        paragraph(mut v, "question", "Delete “${page.title}”? Everything in it stays in your library.", w, 3, ink(15.0, MEDIUM, TEXT))
+    }
+    v.row("actions", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+        if page.edit.asking {
+            icon_label_button(mut v, "delete", bloodfin.icon.TRASH_2, "Delete", .Primary, .DeletePlaylist)
+            push_button(mut v, "keep", "Keep it", .Plain, .AskToDelete { on: false })
+        } else {
+            icon_label_button(mut v, "done", bloodfin.icon.CHECK, "Done", .Primary, .FinishEditing)
+            if item.can_delete ?? false { icon_label_button(mut v, "ask", bloodfin.icon.TRASH_2, "Delete playlist", .Plain, .AskToDelete { on: true }) }
+        }
+    }
+}

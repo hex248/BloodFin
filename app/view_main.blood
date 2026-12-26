@@ -17,7 +17,7 @@ pub fn draw(s: State, g: Gallery, mut v: ui.View<Msg>) {
         v.stack("playing", ui.Box { h: .Fill }) { mut v =>
             draw_player(s, g, mut v)
             if s.controls_shown() { draw_frame(s, mut v) }
-            if !s.notice.is_empty() { draw_notice(s.notice, .Start, mut v) }
+            if !s.notice.is_empty() { draw_notice(s, .Start, mut v) }
         }
         return
     }
@@ -31,7 +31,7 @@ pub fn draw(s: State, g: Gallery, mut v: ui.View<Msg>) {
             .Main => draw_main(s, g, mut v)
         }
         draw_frame(s, mut v)
-        if !s.notice.is_empty() { draw_notice(s.notice, .End, mut v) }
+        if !s.notice.is_empty() { draw_notice(s, .End, mut v) }
     }
 }
 
@@ -64,12 +64,15 @@ priv fn drag_strip(mut v: ui.View<Msg>) {
     }
 }
 
-priv fn draw_notice(text: str, at: ui.Justify, mut v: ui.View<Msg>) {
+priv fn draw_notice(s: State, at: ui.Justify, mut v: ui.View<Msg>) {
     v.col("notice", ui.Box { h: .Fill, justify: at, align: .Center, pad: ui.Insets.all(28.0) }) { mut v =>
         let style = v.style(ui.Style { bg: .Some(rgb(HOVER)), radius: 10.0, pad: ui.Insets.xy(18.0, 12.0) })
-        v.row("box", ui.Box { w: .Hug, style }) { mut v =>
-            v.on_click(.DismissNotice)
-            words(mut v, "text", text, ink(14.0, MEDIUM, TEXT))
+        v.row("box", ui.Box { w: .Hug, gap: 14.0, align: .Center, style }) { mut v =>
+            v.row("dismiss", ui.Box { w: .Hug }) { mut v =>
+                v.on_click(.DismissNotice)
+                words(mut v, "text", s.notice, ink(14.0, MEDIUM, TEXT))
+            }
+            if s.undo is .Some(_) { push_button(mut v, "undo", "Undo", .Plain, .UndoRemoval) }
         }
     }
 }
@@ -292,20 +295,24 @@ pub fn show_of(item: bloodfin.api.Item) -> Option<Msg> {
 }
 
 /// What clicking the picture on a card does.
-@derive(Copy, Eq) priv enum Press { Open, Play, PlayFrom }
+@derive(Copy, Eq) priv enum Press { Open, Play, PlayFrom, Arrange }
 
 priv fn draw_card(s: State, item: bloodfin.api.Item, g: Gallery, ix: u64, w: f32, wide: bool, does: Press, mut v: ui.View<Msg>) {
     let h = if wide { w * 9.0 / 16.0 } else { w * 1.5 }
     let open: Msg = .OpenItem { id: item.id.clone(), name: item.title(), kind: item.kind.clone() ?? "" }
-    let plays = does != .Open
+    let plays = does is .Play | .PlayFrom
+    let entry = if does is .PlayFrom | .Arrange && s.pages[s.pages.len() - 1].can_edit { item.playlist_item_id.clone() ?? "" } else { "" }
+    let carried = does is .Arrange && !entry.is_empty() && s.pages[s.pages.len() - 1].edit.carrying == entry
     let press: Msg = match does {
         .Open => open.clone()
         .Play => .Play { id: item.id.clone(), from_start: false }
         .PlayFrom => .PlayAll { from: ix }
+        .Arrange => .Arrange { at: ix }
     }
     v.col_at("card", ix, ui.Box { w: .Fixed(w), gap: 10.0 }) { mut v =>
         let frame = v.style(ui.Style {
-            radius: 10.0, clip_children: true, border_w: 2.0, border: .Some(glass(0.0)), hover_border: .Some(glass(0.75)), pressed_border: .Some(rgb(TEXT))
+            radius: 10.0, clip_children: true, border_w: if carried { 4.0 } else { 2.0 }
+            border: .Some(if carried { rgb(ACCENT) } else { glass(0.0) }), hover_border: .Some(if carried { rgb(ACCENT_HOVER) } else { glass(0.75) }), pressed_border: .Some(rgb(if carried { ACCENT_HOVER } else { TEXT }))
             bg: .Some(rgb(RAISED)), hover_bg: .Some(rgb(RAISED)), pressed_bg: .Some(rgb(RAISED))
         })
         v.stack("art", ui.Box { w: .Fixed(w), h: .Fixed(h), style: frame }) { mut v =>
@@ -320,8 +327,7 @@ priv fn draw_card(s: State, item: bloodfin.api.Item, g: Gallery, ix: u64, w: f32
             }
             draw_badges(item, w, h, mut v)
         }
-        v.describe(0, item.title())
-        let entry = if does is .PlayFrom { item.playlist_item_id.clone() ?? "" } else { "" }
+        v.describe(if carried { ui.SELECTED } else { 0 }, item.title())
         let text_w = if entry.is_empty() { w } else { w - 36.0 }
         v.row("below", ui.Box { w: .Fixed(w), gap: 6.0 }) { mut v =>
             draw_names(item, text_w, plays, move open, mut v)
@@ -554,19 +560,26 @@ priv fn draw_detail(s: State, page: Page, g: Gallery, mut v: ui.View<Msg>) {
                     g.draw(mut v, "poster", image.url(s.session.url, g.pixels(250.0), g.pixels(375.0)), 250.0, 375.0, 12.0)
                 }
                 let text_w = std.num.min(w - GUTTER * 2.0 - (if w > 860.0 { 290.0 } else { 0.0 }), 760.0)
-                v.col("about", ui.Box { w: .Fixed(text_w), gap: 14.0, pad: ui.Insets { top: 20.0 } }) { mut v => draw_about(page, item, text_w, mut v) }
+                v.col("about", ui.Box { w: .Fixed(text_w), gap: 14.0, pad: ui.Insets { top: 20.0 } }) { mut v => draw_about(s, page, item, text_w, mut v) }
             }
             if item.is("Series") { draw_seasons(s, page, g, mut v) } else if !page.items.is_empty() {
-                v.col("contents", ui.Box { pad: ui.Insets { left: GUTTER, right: GUTTER } }) { mut v => draw_grid(s, page, g, if item.is("Playlist") { .PlayFrom } else { .Open }, mut v) }
+                v.col("contents", ui.Box { gap: 18.0, pad: ui.Insets { left: GUTTER, right: GUTTER } }) { mut v =>
+                    if page.edit.on && page.items.len() > 1 { words(mut v, "hint", arrange_hint(page), ink(14.0, MEDIUM, MUTED)) }
+                    draw_grid(s, page, g, if page.edit.on { .Arrange } else if item.is("Playlist") { .PlayFrom } else { .Open }, mut v)
+                }
             }
             for i in 0..page.rows.len() { draw_row(s, page.rows[i], g, i, .Open, mut v) }
         }
     }
 }
 
-priv fn draw_about(page: Page, item: bloodfin.api.Item, w: f32, mut v: ui.View<Msg>) {
+priv fn draw_about(s: State, page: Page, item: bloodfin.api.Item, w: f32, mut v: ui.View<Msg>) {
     if item.is("Episode") && item.series_name is .Some(show) {
         if show_of(item) is .Some(open) { link(mut v, "show", show, w, open.clone()) } else { words(mut v, "show", show, ink(16.0, SEMIBOLD, MUTED)) }
+    }
+    if page.edit.on {
+        draw_playlist_editor(s, page, item, w, mut v)
+        return
     }
     let title = v.style(ink(38.0, BOLD, TEXT))
     v.text_box("title", item.title(), .Fixed(w), .Hug, title)
@@ -584,6 +597,7 @@ priv fn draw_about(page: Page, item: bloodfin.api.Item, w: f32, mut v: ui.View<M
         icon_button(mut v, "seen", bloodfin.icon.CHECK, if item.played() { "Mark as unwatched" } else { "Mark as watched" }, 40.0, item.played(), .TogglePlayed { id: item.id.clone(), on: !item.played() })
         icon_button(mut v, "like", bloodfin.icon.HEART, if item.favorite() { "Remove from favorites" } else { "Add to favorites" }, 40.0, item.favorite(), .ToggleFavorite { id: item.id.clone(), on: !item.favorite() })
         if can_add(item) { icon_button(mut v, "add", bloodfin.icon.LIST_PLUS, "Add to a playlist", 40.0, false, .ChoosePlaylist { id: item.id.clone(), name: item.title() }) }
+        if page.can_edit { push_button(mut v, "edit", "Edit", .Plain, .EditPlaylist) }
     }
     if item.overview is .Some(text) { paragraph(mut v, "overview", text, w, 7, ui.Style { ..ink(15.0, REGULAR, TEXT) }) }
     if item.genres is .Some(genres) && !genres.is_empty() { credit(mut v, "genres", "Genres", std.text.join(genres, ", "), w) }

@@ -24,6 +24,33 @@ priv struct NewPlaylist {
     media_type: str = "Video"
 }
 
+/// Changes being made to the playlist on a page.
+pub struct Edit {
+    pub on: bool = false
+    pub name: str = ""
+    /// The entry that was picked up, to be put somewhere else.
+    pub carrying: str = ""
+    /// The server hasn't confirmed the last move, and another might overtake it.
+    pub moving: bool = false
+    /// Whether to delete the playlist is the question on screen.
+    pub asking: bool = false
+}
+
+/// Something taken out of a playlist, and what it takes to put it back.
+pub struct Removal {
+    pub serial: u64
+    pub list: str
+    pub item: str
+    pub name: str
+    pub place: u64
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct NewName {
+    name: str
+}
+
 /// Whether a playlist can hold this. A show goes in as all of its episodes.
 pub fn can_add(item: bloodfin.api.Item) -> bool {
     match item.kind.clone() ?? "" {
@@ -59,8 +86,124 @@ pub fn State.create_playlist(mut s: State) {
 /// Takes one entry out of the playlist on screen.
 pub fn State.remove_from_playlist(mut s: State, entry: str) {
     let at = s.pages.len() - 1
-    if entry.is_empty() { return }
-    s.send(.Removed { page: s.pages[at].serial }, "DELETE", "/Playlists/${s.pages[at].id}/Items?entryIds=${bloodfin.api.escape(entry)}", "")
+    let .Some(place) = s.pages[at].place_of(entry) else { return }
+    let item = s.pages[at].items[place].clone()
+    s.serial += 1
+    s.removals.push(Removal { serial: s.serial, list: s.pages[at].id.clone(), item: item.id.clone(), name: item.title(), place })
+    s.send(.Removed { removal: s.serial }, "DELETE", "/Playlists/${s.pages[at].id}/Items?entryIds=${bloodfin.api.escape(entry)}", "")
+}
+
+/// Where an entry is in the playlist on this page.
+priv fn Page.place_of(p: Page, entry: str) -> Option<u64> {
+    if entry.is_empty() { return .None }
+    for i in 0..p.items.len() { if (p.items[i].playlist_item_id.clone() ?? "") == entry { return .Some(i) } }
+    .None
+}
+
+/// Puts the last thing removed back where it was.
+pub fn State.undo_removal(mut s: State) {
+    let .Some(x) = s.undo.clone() else { return }
+    s.undo = .None
+    s.notice = ""
+    s.send(.Restored { removal: x.serial }, "POST", "/Playlists/${x.list}/Items?ids=${x.item}&userId=${s.session.user}&position=${x.place}", "")
+    s.removals.push(move x)
+}
+
+priv fn State.take_removal(mut s: State, serial: u64) -> Option<Removal> {
+    let found: Option<Removal> = .None
+    let rest: Vec<Removal> = []
+    for x in s.removals { if x.serial == serial { found = .Some(x.clone()) } else { rest.push(x.clone()) } }
+    s.removals = move rest
+    found
+}
+
+/// Loads a playlist again if it is the page on screen.
+priv fn State.reload_playlist(mut s: State, id: str) {
+    let at = s.pages.len() - 1
+    if s.pages[at].id == id { s.load_page(at) }
+}
+
+// editing
+
+pub fn State.edit_playlist(mut s: State) {
+    let at = s.pages.len() - 1
+    if s.pages[at].can_edit { s.pages[at].edit = Edit { on: true, name: s.pages[at].title.clone(), moving: s.pages[at].edit.moving } }
+}
+
+pub fn State.finish_editing(mut s: State) {
+    let at = s.pages.len() - 1
+    let name = s.pages[at].edit.name.trim().clone()
+    s.pages[at].edit = Edit { moving: s.pages[at].edit.moving }
+    if name.is_empty() || name == s.pages[at].title { return }
+    s.show_name(at, name)
+    s.send(.Renamed { page: s.pages[at].serial }, "POST", "/Playlists/${s.pages[at].id}", std.json.encode(NewName { name }))
+}
+
+priv fn State.show_name(mut s: State, at: u64, name: str) {
+    s.pages[at].title = name.clone()
+    if s.pages[at].item is .Some(item) {
+        let next = item.clone()
+        next.name = .Some(name.clone())
+        s.pages[at].item = .Some(move next)
+    }
+}
+
+/// Undoes the innermost step of editing. False when nothing is being edited.
+pub fn State.back_out_of_editing(mut s: State) -> bool {
+    let at = s.pages.len() - 1
+    if !s.pages[at].edit.on { return false }
+    if s.pages[at].edit.asking { s.pages[at].edit.asking = false } else if !s.pages[at].edit.carrying.is_empty() { s.pages[at].edit.carrying = "" } else {
+        s.pages[at].edit = Edit { moving: s.pages[at].edit.moving }
+    }
+    true
+}
+
+pub fn State.arrange(mut s: State, to: u64) {
+    let at = s.pages.len() - 1
+    if !s.pages[at].edit.on || s.pages[at].edit.moving || to >= s.pages[at].items.len() { return }
+    let carried = s.pages[at].edit.carrying.clone()
+    let .Some(from) = s.pages[at].place_of(carried) else {
+        s.pages[at].edit.carrying = s.pages[at].items[to].playlist_item_id.clone() ?? ""
+        return
+    }
+    s.pages[at].edit.carrying = ""
+    if from == to { return }
+    s.pages[at].items = moved(s.pages[at].items, from, to)
+    s.pages[at].edit.moving = true
+    s.send(.Moved { page: s.pages[at].serial }, "POST", "/Playlists/${s.pages[at].id}/Items/${bloodfin.api.escape(carried)}/Move/$to", "")
+}
+
+/// The same list with the item at `from` at `to` instead.
+priv fn moved(list: Vec<bloodfin.api.Item>, from: u64, to: u64) -> Vec<bloodfin.api.Item> {
+    let out: Vec<bloodfin.api.Item> = []
+    for i in 0..list.len() {
+        if i == from { continue }
+        if out.len() == to { out.push(list[from].clone()) }
+        out.push(list[i].clone())
+    }
+    if out.len() < list.len() { out.push(list[from].clone()) }
+    out
+}
+
+/// Deletes the playlist on screen. The same address deletes films from the disk, so nothing else may get here.
+pub fn State.delete_playlist(mut s: State) {
+    let at = s.pages.len() - 1
+    let .Some(item) = s.pages[at].item.clone() else { return }
+    if !item.is("Playlist") || !(item.can_delete ?? false) || !s.pages[at].edit.asking { return }
+    s.pages[at].edit = Edit {}
+    s.send(.Deleted { page: s.pages[at].serial }, "DELETE", "/Items/${item.id}", "")
+}
+
+priv fn State.on_deleted(mut s: State, at: u64) {
+    let name = s.pages[at].title.clone()
+    if at + 1 == s.pages.len() { s.go_back() } else {
+        let rest: Vec<Page> = []
+        for i in 0..s.pages.len() { if i != at { rest.push(s.pages[i].clone()) } }
+        s.pages = move rest
+    }
+    s.notify("Deleted $name.")
+    // the library of playlists goes with the last one.
+    s.get(.Views, "/UserViews?userId=${s.session.user}")
 }
 
 /// Answers about playlists. False when `tag` is for someone else.
@@ -82,8 +225,40 @@ pub fn State.on_playlist_answer(mut s: State, tag: Tag, status: i64, body: [u8])
             for x in s.views { if (x.collection_type.clone() ?? "") == "playlists" { known = true } }
             if fine && !known { s.get(.Views, "/UserViews?userId=${s.session.user}") }
         }
-        .Removed { page } => {
-            if !fine { s.notify("Couldn't remove that from the playlist. ${failure_text(status)}") } else if s.page(page) is .Some(at) { s.load_page(at) }
+        .Removed { removal } => {
+            let .Some(x) = s.take_removal(removal) else { return true }
+            if !fine {
+                s.notify("Couldn't remove that from the playlist. ${failure_text(status)}")
+                return true
+            }
+            s.reload_playlist(x.list)
+            s.notify("Removed ${x.name}.")
+            // long enough to notice, read and reach.
+            s.notice_until_ms = s.now_ms + 10_000
+            s.undo = .Some(move x)
+        }
+        .Restored { removal } => {
+            let .Some(x) = s.take_removal(removal) else { return true }
+            if fine { s.reload_playlist(x.list) } else { s.notify("Couldn't put ${x.name} back. ${failure_text(status)}") }
+        }
+        .MayEdit { page } => {
+            // someone the playlist wasn't shared with for changing gets no answer, which is one too.
+            if fine && s.page(page) is .Some(at) && bloodfin.api.parse<bloodfin.api.PlaylistRights>(body) is .Some(rights) { s.pages[at].can_edit = rights.can_edit }
+        }
+        .Renamed { page } => {
+            if fine { return true }
+            s.notify("Couldn't rename the playlist. ${failure_text(status)}")
+            if s.page(page) is .Some(at) { s.load_page(at) }
+        }
+        .Moved { page } => {
+            let .Some(at) = s.page(page) else { return true }
+            s.pages[at].edit.moving = false
+            if fine { return true }
+            s.notify("Couldn't move that. ${failure_text(status)}")
+            s.load_page(at)
+        }
+        .Deleted { page } => {
+            if !fine { s.notify("Couldn't delete the playlist. ${failure_text(status)}") } else if s.page(page) is .Some(at) { s.on_deleted(at) }
         }
         _ => return false
     }
