@@ -1,7 +1,7 @@
 /// The parts of Jellyfin's HTTP API that BloodFin uses.
 namespace bloodfin.api
 
-pub const VERSION: str = "0.5.0"
+pub const VERSION: str = "0.6.0"
 pub const TICKS_PER_MS: i64 = 10_000
 
 @derive(std.Json)
@@ -106,6 +106,9 @@ pub struct Item {
     pub name: Option<str> = .None
     @std.Json(rename: "Type") pub kind: Option<str> = .None
     pub collection_type: Option<str> = .None
+    pub media_type: Option<str> = .None
+    /// Which entry of a playlist this is.
+    pub playlist_item_id: Option<str> = .None
     pub overview: Option<str> = .None
     pub genres: Option<Vec<str>> = .None
     pub people: Option<Vec<Person>> = .None
@@ -135,6 +138,14 @@ pub struct Item {
 pub struct Items {
     pub items: Vec<Item> = []
     pub total_record_count: i64 = 0
+}
+
+/// What a library can be narrowed down by.
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct Filters {
+    pub genres: Vec<str> = []
+    pub years: Vec<i64> = []
 }
 
 @derive(std.Json)

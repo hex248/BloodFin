@@ -21,6 +21,14 @@ pub enum Msg {
     SortBy { sort: Sort }
     ShowOnly { filter: Filter }
     PickSeason { id: str }
+    PickGenre { genre: str }
+    PickYear { year: i64 }
+    PickLetter { letter: str }
+    ChoosePlaylist { id: str, name: str }
+    AddToPlaylist { id: str, name: str }
+    PlaylistTitle { text: str }
+    CreatePlaylist
+    RemoveFromPlaylist { entry: str }
     ToggleFavorite { id: str, on: bool }
     TogglePlayed { id: str, on: bool }
     DismissNotice
@@ -48,6 +56,7 @@ pub enum Msg {
     // playback
     Play { id: str, from_start: bool }
     PlayAll { from: u64 }
+    ShuffleAll
     ClosePlayer
     TogglePause
     SeekBy { ms: i64 }
@@ -93,9 +102,11 @@ pub enum Msg {
 
 @derive(Copy, Eq) pub enum Direction { Left, Right, Up, Down }
 /// Menus of the top bar; `Libraries` lists the ones that don't fit in it.
-@derive(Copy, Eq) pub enum Menu { None, Accounts, Libraries }
+@derive(Copy, Eq) pub enum Menu { None, Accounts, Libraries, Genres, Years, Letters, Playlists }
 @derive(Copy, Eq) pub enum Panel { None, Audio, Subtitles, SubtitleLook, Chapters, Settings, Quality, Speed, Version }
-@derive(Copy, Eq) pub enum Sort { Name, Added, Released, Rating }
+@derive(std.Json, Copy, Eq) pub enum Sort { Name, Added, Released, Rating }
+/// Whether the genres and years to choose from are here yet.
+@derive(Copy, Eq) pub enum Known { Unknown, Loading, Known }
 @derive(Copy, Eq) pub enum Filter { All, Unplayed, Favorites }
 @derive(Copy, Eq) pub enum Screen { Starting, Accounts, AddServer, SignIn, Main }
 @derive(Copy, Eq) pub enum PageKind { Home, Library, Search, Favorites, Detail, Settings }
@@ -118,6 +129,11 @@ pub enum Tag {
     /// `season` is its place in the page's list.
     Episodes { page: u64, season: u64 }
     Similar { page: u64 }
+    /// The genres and years of a library.
+    Choices { page: u64 }
+    Playlists { adding: u64 }
+    Added { adding: u64 }
+    Removed { page: u64 }
     /// A favorite or watched mark, by its `serial`.
     Marked { mark: u64 }
     PlayItem { play: u64 }
@@ -178,7 +194,15 @@ pub struct Page {
     pub total: u64 = 0
     pub start: u64 = 0
     pub sort: Sort = .Name
+    /// The other way round from how it is usually sorted.
+    pub reversed: bool = false
     pub filter: Filter = .All
+    pub genre: str = ""
+    pub year: i64 = 0
+    pub letter: str = ""
+    pub choices: Known = .Unknown
+    pub genres: Vec<str> = []
+    pub years: Vec<i64> = []
     pub query: str = ""
     pub rows: Vec<Row> = []
     pub item: Option<bloodfin.api.Item> = .None
@@ -310,6 +334,7 @@ pub struct State {
     pub pictures_missing: bool = false
     pub serial: u64 = 0
     pub menu: Menu = .None
+    pub adding: Adding = Adding {}
     pub notice: str = ""
     pub notice_until_ms: u64 = 0
     pub play: Playing = Playing {}

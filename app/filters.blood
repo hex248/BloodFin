@@ -1,0 +1,117 @@
+/// Narrowing down and ordering a library.
+namespace bloodfin
+
+/// How someone likes a library sorted.
+@derive(std.Json)
+pub struct LibrarySort {
+    pub library: str
+    pub sort: Sort = .Name
+    pub reversed: bool = false
+}
+
+/// Whether films and shows can be told apart by genre and year here.
+pub fn Page.has_genres(p: Page) -> bool { p.kind is .Library && (p.of is "movies" | "tvshows" | "boxsets") }
+
+/// Whether the first thing listed is the lowest: A, the oldest or the worst.
+pub fn Page.ascending(p: Page) -> bool { (p.sort is .Name) != p.reversed }
+
+pub fn State.toggle_menu(mut s: State, menu: Menu) {
+    s.menu = if s.menu == menu { .None } else { menu }
+    if s.menu is .Genres | .Years { s.load_choices() }
+}
+
+/// Asks once per page which genres and years there are to choose from.
+priv fn State.load_choices(mut s: State) {
+    let at = s.pages.len() - 1
+    if !(s.pages[at].choices is .Unknown) { return }
+    s.pages[at].choices = .Loading
+    let types = match s.pages[at].of { "movies" => "Movie", "tvshows" => "Series", _ => "BoxSet" }
+    s.get(.Choices { page: s.pages[at].serial }, "/Items/Filters?userId=${s.session.user}&parentId=${s.pages[at].id}&includeItemTypes=$types")
+}
+
+pub fn State.on_choices(mut s: State, at: u64, status: i64, body: [u8]) {
+    let answer: Option<bloodfin.api.Filters> = if status == 200 { bloodfin.api.parse<bloodfin.api.Filters>(body) } else { .None }
+    let .Some(found) = answer else {
+        // asked for again the next time the menu opens.
+        s.pages[at].choices = .Unknown
+        s.menu = .None
+        s.notify("Couldn't load the filters. ${failure_text(status)}")
+        return
+    }
+    s.pages[at].genres = found.genres.clone()
+    s.pages[at].years = []
+    for i in 0..found.years.len() { s.pages[at].years.push(found.years[found.years.len() - 1 - i]) }
+    s.pages[at].choices = .Known
+}
+
+pub fn State.pick_genre(mut s: State, genre: str) {
+    let at = s.pages.len() - 1
+    s.menu = .None
+    if s.pages[at].genre == genre { return }
+    s.pages[at].genre = genre.clone()
+    s.replace_listing(at, 0)
+}
+
+/// 0 is any year.
+pub fn State.pick_year(mut s: State, year: i64) {
+    let at = s.pages.len() - 1
+    s.menu = .None
+    if s.pages[at].year == year { return }
+    s.pages[at].year = year
+    s.replace_listing(at, 0)
+}
+
+/// "#" is everything before A, and nothing is the whole alphabet.
+pub fn State.pick_letter(mut s: State, letter: str) {
+    let at = s.pages.len() - 1
+    s.menu = .None
+    if s.pages[at].letter == letter { return }
+    s.pages[at].letter = letter.clone()
+    s.replace_listing(at, 0)
+}
+
+/// Sorts a listing, or turns it around when it is already sorted that way.
+pub fn State.sort_by(mut s: State, sort: Sort) {
+    let at = s.pages.len() - 1
+    s.pages[at].reversed = s.pages[at].sort == sort && !s.pages[at].reversed
+    s.pages[at].sort = sort
+    s.remember_sort(at)
+    s.replace_listing(at, 0)
+}
+
+/// Libraries keep their order for next time; the folders inside them don't.
+priv fn State.remember_sort(mut s: State, at: u64) {
+    if at != 1 || !(s.pages[at].kind is .Library) { return }
+    let .Some((server, user)) = s.account() else { return }
+    let library = s.pages[at].id.clone()
+    let sorts = s.saved.servers[server].users[user].sorts.clone().filter { x => x.library != library }
+    sorts.push(LibrarySort { library, sort: s.pages[at].sort, reversed: s.pages[at].reversed })
+    s.saved.servers[server].users[user].sorts = move sorts
+    s.push(.Save)
+}
+
+pub fn State.sort_of(s: State, library: str) -> (Sort, bool) {
+    let .Some((server, user)) = s.account() else { return (.Name, false) }
+    for x in s.saved.servers[server].users[user].sorts { if x.library == library { return (x.sort, x.reversed) } }
+    (.Name, false)
+}
+
+/// The part of a listing's address that says what to leave out, and in what order.
+pub fn listing_query(page: Page) -> str {
+    let by = match page.sort {
+        .Name => "SortName"
+        .Added => "DateCreated,SortName"
+        .Released => "PremiereDate,SortName"
+        .Rating => "CommunityRating,SortName"
+    }
+    let out = "sortBy=$by&sortOrder=${if page.ascending() { "Ascending" } else { "Descending" }}"
+    match page.filter {
+        .All => {}
+        .Unplayed => out.push("&filters=IsUnplayed")
+        .Favorites => out.push("&filters=IsFavorite")
+    }
+    if !page.genre.is_empty() { out.push("&genres=${bloodfin.api.escape(page.genre)}") }
+    if page.year != 0 { out.push("&years=${page.year}") }
+    if page.letter == "#" { out.push("&nameLessThan=A") } else if !page.letter.is_empty() { out.push("&nameStartsWith=${page.letter}") }
+    out
+}

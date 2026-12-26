@@ -1,0 +1,86 @@
+/// Narrowing down and ordering a library.
+namespace bloodfin
+
+priv fn listing(s: State) -> str { request(s, .PageItems { page: s.serial }) }
+
+test "picking the same order again turns it around" {
+    let s = in_library(500)
+    tell(mut s, .SortBy { sort: .Name })
+    assert listing(s).contains("sortBy=SortName&sortOrder=Descending")
+    tell(mut s, .SortBy { sort: .Name })
+    assert listing(s).contains("sortBy=SortName&sortOrder=Ascending")
+    // everything but names starts with the newest or best.
+    tell(mut s, .SortBy { sort: .Released })
+    assert listing(s).contains("sortBy=PremiereDate,SortName&sortOrder=Descending")
+    tell(mut s, .SortBy { sort: .Released })
+    assert listing(s).contains("sortOrder=Ascending")
+    tell(mut s, .SortBy { sort: .Rating })
+    assert listing(s).contains("sortBy=CommunityRating,SortName&sortOrder=Descending")
+}
+
+test "a library keeps its order for next time, but not its filters" {
+    let s = in_library(500)
+    tell(mut s, .SortBy { sort: .Added })
+    tell(mut s, .SortBy { sort: .Added })
+    tell(mut s, .PickGenre { genre: "Drama" })
+    s.saved = std.json.decode<Saved>(std.json.encode(s.saved))?
+    tell(mut s, .OpenLibrary { id: "lib", name: "Films", kind: "movies" })
+    assert listing(s).contains("sortBy=DateCreated,SortName&sortOrder=Ascending") && !listing(s).contains("genres=")
+    tell(mut s, .OpenLibrary { id: "other", name: "Shows", kind: "tvshows" })
+    assert listing(s).contains("sortBy=SortName&sortOrder=Ascending")
+    // a folder's order is only for now.
+    tell(mut s, .OpenItem { id: "trips", name: "Trips", kind: "Folder" })
+    s.out = []
+    tell(mut s, .SortBy { sort: .Rating })
+    assert s.saved.servers[0].users[0].sorts.len() == 1
+}
+
+test "signing in again keeps the order of libraries" {
+    let s = in_library(1)
+    tell(mut s, .SortBy { sort: .Rating })
+    let account = Account { id: "u1", name: "ann", device_id: "new" }
+    s.saved.put_user(0, account)
+    assert s.saved.servers[0].users[0].sorts.len() == 1
+}
+
+test "genre, year and letter work together, from the first page" {
+    let s = in_library(500)
+    tell(mut s, .Turn { by: 1 })
+    tell(mut s, .PickGenre { genre: "Action & Adventure" })
+    assert listing(s).contains("&genres=Action%20%26%20Adventure") && listing(s).contains("startIndex=0&")
+    tell(mut s, .PickYear { year: 1999 })
+    tell(mut s, .PickLetter { letter: "G" })
+    let sent = listing(s)
+    assert sent.contains("&genres=Action") && sent.contains("&years=1999") && sent.contains("&nameStartsWith=G")
+    tell(mut s, .PickLetter { letter: "#" })
+    assert listing(s).contains("&nameLessThan=A") && !listing(s).contains("nameStartsWith")
+    tell(mut s, .PickGenre { genre: "" })
+    tell(mut s, .PickYear { year: 0 })
+    tell(mut s, .PickLetter { letter: "" })
+    assert !listing(s).contains("genres=") && !listing(s).contains("years=") && !listing(s).contains("name")
+}
+
+test "genres and years are asked for once, when a menu opens" {
+    let s = in_library(500)
+    tell(mut s, .ToggleMenu { menu: .Genres })
+    let page = s.serial
+    assert s.menu is .Genres && request(s, .Choices { page }).contains("/Items/Filters?userId=u1&parentId=lib&includeItemTypes=Movie")
+    tell(mut s, .ToggleMenu { menu: .Years })
+    assert asked(s, "/Items/Filters") == 1
+    answer(mut s, .Choices { page }, 200, r#"{"Genres":["Comedy","Drama"],"Years":[1985,1999]}"#)
+    assert s.pages[1].genres == ["Comedy", "Drama"] && s.pages[1].years == [1999, 1985]
+    // still there once the listing has changed.
+    tell(mut s, .PickYear { year: 1999 })
+    assert s.menu is .None && s.pages[1].genres.len() == 2
+    tell(mut s, .ToggleMenu { menu: .Genres })
+    assert asked(s, "/Items/Filters") == 1
+}
+
+test "filters the server failed to list can be asked for again" {
+    let s = in_library(500)
+    tell(mut s, .ToggleMenu { menu: .Genres })
+    answer(mut s, .Choices { page: s.serial }, 500, "")
+    assert s.menu is .None && !s.notice.is_empty() && s.pages[1].error.is_empty() && shown(s.pages[1].items) == "a "
+    tell(mut s, .ToggleMenu { menu: .Genres })
+    assert asked(s, "/Items/Filters") == 2
+}

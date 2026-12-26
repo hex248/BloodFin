@@ -1,0 +1,115 @@
+/// Playlists: adding to them, making new ones, taking things out, and shuffling.
+namespace bloodfin
+
+/// Something on its way into a playlist.
+pub struct Adding {
+    pub serial: u64 = 0
+    pub id: str = ""
+    pub name: str = ""
+    pub lists: Vec<bloodfin.api.Item> = []
+    pub loading: bool = true
+    pub error: str = ""
+    /// What a new playlist would be called.
+    pub title: str = ""
+    /// The playlist that was picked.
+    pub to: str = ""
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct NewPlaylist {
+    name: str
+    ids: Vec<str>
+    user_id: str
+    media_type: str = "Video"
+}
+
+/// Whether a playlist can hold this. A show goes in as all of its episodes.
+pub fn can_add(item: bloodfin.api.Item) -> bool {
+    match item.kind.clone() ?? "" {
+        "Movie" | "Episode" | "Series" | "Video" | "MusicVideo" => true
+        _ => false
+    }
+}
+
+/// Opens the menu of playlists for an item.
+pub fn State.choose_playlist(mut s: State, id: str, name: str) {
+    s.serial += 1
+    s.adding = Adding { serial: s.serial, id: id.clone(), name: name.clone() }
+    s.menu = .Playlists
+    s.get(.Playlists { adding: s.serial }, "/Items?userId=${s.session.user}&recursive=true&includeItemTypes=Playlist&sortBy=SortName")
+}
+
+pub fn State.add_to_playlist(mut s: State, id: str, name: str) {
+    if s.adding.id.is_empty() { return }
+    s.menu = .None
+    s.adding.to = name.clone()
+    s.send(.Added { adding: s.adding.serial }, "POST", "/Playlists/$id/Items?ids=${s.adding.id}&userId=${s.session.user}", "")
+}
+
+pub fn State.create_playlist(mut s: State) {
+    let name = s.adding.title.trim().clone()
+    if name.is_empty() || s.adding.id.is_empty() { return }
+    s.menu = .None
+    s.adding.to = name.clone()
+    let body = std.json.encode(NewPlaylist { name, ids: [s.adding.id.clone()], user_id: s.session.user.clone() })
+    s.send(.Added { adding: s.adding.serial }, "POST", "/Playlists", body)
+}
+
+/// Takes one entry out of the playlist on screen.
+pub fn State.remove_from_playlist(mut s: State, entry: str) {
+    let at = s.pages.len() - 1
+    if entry.is_empty() { return }
+    s.send(.Removed { page: s.pages[at].serial }, "DELETE", "/Playlists/${s.pages[at].id}/Items?entryIds=${bloodfin.api.escape(entry)}", "")
+}
+
+/// Answers about playlists. False when `tag` is for someone else.
+pub fn State.on_playlist_answer(mut s: State, tag: Tag, status: i64, body: [u8]) -> bool {
+    let fine = status >= 200 && status < 300
+    match tag {
+        .Playlists { adding } => {
+            if adding != s.adding.serial { return true }
+            s.adding.loading = false
+            // music can't be mixed with video.
+            if fine { s.adding.lists = read_items(body).items.filter { x => (x.media_type.clone() ?? "") != "Audio" } } else { s.adding.error = failure_text(status) }
+        }
+        .Added { adding } => {
+            if !fine { s.notify("Couldn't add that to the playlist. ${failure_text(status)}") } else if adding == s.adding.serial {
+                s.notify("Added to ${s.adding.to}.")
+            }
+            // the first playlist brings a library of them.
+            let known = false
+            for x in s.views { if (x.collection_type.clone() ?? "") == "playlists" { known = true } }
+            if fine && !known { s.get(.Views, "/UserViews?userId=${s.session.user}") }
+        }
+        .Removed { page } => {
+            if !fine { s.notify("Couldn't remove that from the playlist. ${failure_text(status)}") } else if s.page(page) is .Some(at) { s.load_page(at) }
+        }
+        _ => return false
+    }
+    true
+}
+
+/// Plays everything on the page once, in an order of its own.
+pub fn State.shuffle_all(mut s: State) {
+    let ids: Vec<str> = []
+    for item in s.pages[s.pages.len() - 1].items { ids.push(item.id.clone()) }
+    s.play_queue(shuffled(ids, s.now_ms + s.serial), 0, true)
+}
+
+/// The same things in an order that depends only on `seed`.
+pub fn shuffled(list: Vec<str>, seed: u64) -> Vec<str> {
+    let out = list.clone()
+    let x = seed % 2_147_483_648
+    let left = out.len()
+    while left > 1 {
+        // a small generator is plenty here; its low bits repeat, so only the high ones are used.
+        x = (x * 1_103_515_245 + 12_345) % 2_147_483_648
+        let pick = (x / 65_536) % left
+        left -= 1
+        let last = out[left].clone()
+        out[left] = out[pick].clone()
+        out[pick] = last
+    }
+    out
+}

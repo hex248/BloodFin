@@ -74,6 +74,8 @@ priv struct Look {
     hover_bg: ui.Color
     pad: f32 = 18.0
     corners: ui.CornerShape = .Rounded
+    /// An icon after the label.
+    after: str = ""
 }
 
 priv fn tone_look(tone: Tone) -> Look {
@@ -95,6 +97,7 @@ priv fn pressable(mut v: ui.View<Msg>, key: str, glyph: str, icon_size: f32, lab
         let text = ui.Style { color: .Some(look.color), hover_color: .Some(look.hover_color), inherit_hover: true }
         if !glyph.is_empty() { words(mut v, "icon", glyph, ui.Style { font: ui.Font.sized(icon_size, ICONS), ..text }) }
         if !label.is_empty() { words(mut v, "label", label, ui.Style { font: ui.Font.sized(look.size, look.face), ..text }) }
+        if !look.after.is_empty() { words(mut v, "after", look.after, ui.Style { font: ui.Font.sized(look.size, ICONS), ..text }) }
     }
 }
 
@@ -120,14 +123,25 @@ pub fn icon_button(mut v: ui.View<Msg>, key: str, glyph: str, name: str, size: f
 }
 
 /// One choice out of a few, side by side.
-pub fn chip(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
-    let base = Look { size: 13.0, face: MEDIUM, color: rgb(MUTED), hover_color: rgb(TEXT), bg: glass(0.07), hover_bg: glass(0.16), pad: 14.0, corners: .Capsule }
+pub fn chip(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) { icon_chip(mut v, key, label, "", on, move msg) }
+
+/// A chip with an icon after its label.
+pub fn icon_chip(mut v: ui.View<Msg>, key: str, label: str, after: str, on: bool, move msg: Msg) {
+    let base = Look { size: 13.0, face: MEDIUM, color: rgb(MUTED), hover_color: rgb(TEXT), bg: glass(0.07), hover_bg: glass(0.16), pad: 14.0, corners: .Capsule, after: after.clone() }
     let look = if on { Look { color: rgb(BG), hover_color: rgb(BG), bg: rgb(TEXT), hover_bg: rgb(TEXT), ..base } } else { base }
     pressable(mut v, key, "", 0.0, label, .Hug, 32.0, look, move msg)
     v.describe(if on { ui.SELECTED } else { 0 }, label)
 }
 
 pub fn chip_width(mut v: ui.View<Msg>, label: str) -> f32 { v.measure_text(label, ui.Font.sized(13.0, MEDIUM)) + 28.0 }
+
+/// One letter out of the alphabet.
+pub fn letter_button(mut v: ui.View<Msg>, letter: str, on: bool, move msg: Msg) {
+    let color = if on { rgb(BG) } else { rgb(TEXT) }
+    let look = Look { color, hover_color: color, bg: if on { rgb(TEXT) } else { glass(0.05) }, hover_bg: if on { rgb(TEXT) } else { glass(0.16) }, pad: 0.0 }
+    pressable(mut v, letter, "", 0.0, letter, .Fixed(40.0), 40.0, look, move msg)
+    v.describe(if on { ui.SELECTED } else { 0 }, letter)
+}
 
 /// Breaks things side by side into lines no wider than `room`: where each line ends.
 pub fn line_ends(widths: Vec<f32>, gap: f32, room: f32) -> Vec<u64> {

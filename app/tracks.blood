@@ -86,7 +86,8 @@ priv fn is_commentary(x: Choice) -> bool { x.title.contains("commentary") }
 
 // while playing
 
-priv fn State.account(s: State) -> Option<(u64, u64)> {
+/// Where the signed-in user is in the saved accounts.
+pub fn State.account(s: State) -> Option<(u64, u64)> {
     let .Some(server) = s.saved.server(s.session.server) else { return .None }
     let .Some(user) = s.saved.servers[server].user(s.session.user) else { return .None }
     .Some((server, user))

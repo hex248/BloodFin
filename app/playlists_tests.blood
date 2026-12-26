@@ -1,0 +1,110 @@
+/// Playlists: what is sent to change them, and how they play.
+namespace bloodfin
+
+priv fn in_playlist(items: str) -> State {
+    let s = signed_in()
+    tell(mut s, .OpenItem { id: "list", name: "List", kind: "Playlist" })
+    answer(mut s, .Detail { page: s.serial }, 200, r#"{"Id":"list","Type":"Playlist"}"#)
+    answer(mut s, .PageItems { page: s.serial }, 200, items)
+    s.out = []
+    s
+}
+
+priv const THREE: str = r#"{"Items":[{"Id":"a","PlaylistItemId":"p1"},{"Id":"b","PlaylistItemId":"p2","UserData":{"PlaybackPositionTicks":600000000}},{"Id":"c","PlaylistItemId":"p3"}]}"#
+
+/// Choosing a playlist for a film.
+priv fn choosing() -> State {
+    let s = signed_in()
+    tell(mut s, .ChoosePlaylist { id: "film", name: "The Film" })
+    answer(mut s, .Playlists { adding: s.serial }, 200, r#"{"Items":[{"Id":"p","Name":"Later","MediaType":"Video"},{"Id":"m","Name":"Songs","MediaType":"Audio"},{"Id":"n","Name":"New"}]}"#)
+    s
+}
+
+test "something is added to a playlist picked from the menu" {
+    let s = choosing()
+    assert s.menu is .Playlists && !s.adding.loading && shown(s.adding.lists) == "p n "
+    tell(mut s, .AddToPlaylist { id: "p", name: "Later" })
+    assert s.menu is .None && asked(s, "POST https://den/Playlists/p/Items?ids=film&userId=u1") == 1
+    answer(mut s, .Added { adding: s.adding.serial }, 204, "")
+    assert s.notice == "Added to Later."
+}
+
+test "a new playlist needs a name, and starts with what was being added" {
+    let s = choosing()
+    tell(mut s, .PlaylistTitle { text: "  " })
+    tell(mut s, .CreatePlaylist)
+    assert s.menu is .Playlists && asked(s, "POST") == 0
+    tell(mut s, .PlaylistTitle { text: " Rainy \"days\" " })
+    tell(mut s, .CreatePlaylist)
+    let sent = request(s, .Added { adding: s.adding.serial })
+    assert sent.contains(r#""Name":"Rainy \"days\"""#) && sent.contains(r#""Ids":["film"]"#) && sent.contains(r#""UserId":"u1""#)
+    // the first playlist brings its library, which the top bar has to learn of.
+    s.out = []
+    answer(mut s, .Added { adding: s.adding.serial }, 200, r#"{"Id":"new"}"#)
+    assert asked(s, "/UserViews") == 1
+    answer(mut s, .Views, 200, r#"{"Items":[{"Id":"v","CollectionType":"playlists"}]}"#)
+    answer(mut s, .Added { adding: s.adding.serial }, 200, "")
+    assert asked(s, "/UserViews") == 1
+}
+
+test "a playlist that can't be changed says so" {
+    let s = choosing()
+    tell(mut s, .AddToPlaylist { id: "p", name: "Later" })
+    answer(mut s, .Added { adding: s.adding.serial }, 403, "")
+    assert s.notice.starts_with("Couldn't add that") && s.notice.contains("permission")
+    let list = in_playlist(THREE)
+    tell(mut list, .RemoveFromPlaylist { entry: "p2" })
+    answer(mut list, .Removed { page: list.serial }, 403, "")
+    assert list.notice.starts_with("Couldn't remove") && shown(list.pages[1].items) == "a b c "
+}
+
+test "an answer for an earlier menu doesn't fill a later one" {
+    let s = signed_in()
+    tell(mut s, .ChoosePlaylist { id: "one", name: "One" })
+    let old = s.serial
+    tell(mut s, .ChoosePlaylist { id: "two", name: "Two" })
+    answer(mut s, .Playlists { adding: old }, 200, r#"{"Items":[{"Id":"p"}]}"#)
+    assert s.adding.loading && s.adding.lists.is_empty() && s.adding.id == "two"
+}
+
+test "removing an entry loads the playlist again" {
+    let s = in_playlist(THREE)
+    tell(mut s, .RemoveFromPlaylist { entry: "p2" })
+    assert asked(s, "DELETE https://den/Playlists/list/Items?entryIds=p2") == 1
+    answer(mut s, .Removed { page: s.serial }, 204, "")
+    assert asked(s, "/Items/list?") == 1
+}
+
+test "playing from the middle of a playlist picks up where that item was left" {
+    let s = in_playlist(THREE)
+    tell(mut s, .PlayAll { from: 1 })
+    assert s.play.queue == ["a", "b", "c"] && s.play.queue_at == 1 && s.play.position_ms == 0
+}
+
+test "shuffling plays everything once, from the start" {
+    let s = in_playlist(THREE)
+    tell(mut s, .ShuffleAll)
+    let ids = s.play.queue.clone()
+    assert ids.len() == 3 && ids.contains("a") && ids.contains("b") && ids.contains("c") && s.play.queue_at == 0 && s.play.position_ms < 0
+    let empty = in_playlist(r#"{"Items":[]}"#)
+    tell(mut empty, .ShuffleAll)
+    assert !empty.play.active
+}
+
+test "every item can come first when shuffled" {
+    let list: Vec<str> = ["a", "b", "c", "d"]
+    let firsts: Vec<str> = []
+    for seed in 0..200 {
+        let out = shuffled(list, seed)
+        assert out.len() == 4
+        for x in list { assert out.contains(x) }
+        if !firsts.contains(out[0]) { firsts.push(out[0].clone()) }
+    }
+    assert firsts.len() == 4 && shuffled(list, 7) == shuffled(list, 7)
+}
+
+test "only films, episodes, shows and videos go into playlists" {
+    let kinds: Vec<str> = ["Movie", "Episode", "Series", "Video"]
+    for kind in kinds { assert can_add(bloodfin.api.Item { kind: .Some(kind.clone()) }) }
+    assert !can_add(bloodfin.api.Item { kind: .Some("Playlist") }) && !can_add(bloodfin.api.Item { kind: .Some("BoxSet") }) && !can_add(bloodfin.api.Item {})
+}
