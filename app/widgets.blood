@@ -152,6 +152,21 @@ pub fn nav(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
     }, move msg)
 }
 
+/// Behind text that can be clicked: only there while it is pressed or has the keyboard's attention.
+pub fn clickable() -> ui.Style { ui.Style { radius: 4.0, bg: .Some(glass(0.0)), hover_bg: .Some(glass(0.0)), pressed_bg: .Some(glass(0.14)) } }
+
+/// Text that leads somewhere, with an arrow after it to say so.
+pub fn link(mut v: ui.View<Msg>, key: str, label: str, width: f32, move msg: Msg) {
+    let font = ui.Font.sized(16.0, SEMIBOLD)
+    let text = ui.Style { color: .Some(rgb(MUTED)), hover_color: .Some(rgb(TEXT)), inherit_hover: true }
+    let style = v.style(clickable())
+    v.row(key, ui.Box { w: .Hug, gap: 4.0, align: .Center, style }) { mut v =>
+        v.on_click(move msg)
+        words(mut v, "label", fit(mut v, label, font, width - 22.0), ui.Style { font, ..text })
+        words(mut v, "icon", bloodfin.icon.CHEVRON_RIGHT, ui.Style { font: ui.Font.sized(16.0, ICONS), ..text })
+    }
+}
+
 /// The skip button, bright enough to find over any picture.
 pub fn bright_button(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
     pressable(mut v, key, "", 0.0, label, .Hug, 46.0, Look {

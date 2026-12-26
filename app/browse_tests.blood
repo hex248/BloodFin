@@ -243,6 +243,35 @@ test "a show opens at its first unfinished season, specials last" {
     assert empty.pages[1].season.is_empty() && request(empty, .Episodes { page: empty.serial, season: 0 }).is_empty()
 }
 
+/// Opening the show of an episode, from the episode's own page.
+priv fn from_episode(season: str, seasons: str) -> State {
+    let s = signed_in()
+    tell(mut s, .OpenItem { id: "e9", name: "Nine", kind: "Episode" })
+    answer(mut s, .Detail { page: s.serial }, 200, "{\"Id\":\"e9\",\"Type\":\"Episode\",\"SeriesId\":\"show\",\"SeriesName\":\"The Show\",\"SeasonId\":\"$season\"}")
+    let .Some(item) = s.pages[1].item.clone() else { return s }
+    if show_of(item) is .Some(open) { tell(mut s, open.clone()) }
+    answer(mut s, .Detail { page: s.serial }, 200, r#"{"Id":"show","Name":"The Show","Type":"Series"}"#)
+    answer(mut s, .Seasons { page: s.serial }, 200, seasons)
+    s
+}
+
+test "an episode leads to its show at its own season, and back" {
+    let seasons = r#"{"Items":[{"Id":"one","IndexNumber":1},{"Id":"two","IndexNumber":2}]}"#
+    let s = from_episode("two", seasons)
+    assert s.pages.len() == 3 && s.pages[2].id == "show" && s.pages[2].season == "two"
+    assert request(s, .Episodes { page: s.serial, season: 1 }).contains("seasonId=two&")
+    tell(mut s, .GoBack)
+    assert s.pages.len() == 2 && s.pages[1].id == "e9"
+    // a season the show no longer has, or none at all.
+    assert from_episode("gone", seasons).pages[2].season == "one" && from_episode("", seasons).pages[2].season == "one"
+}
+
+test "only an episode that knows its show leads to one" {
+    for json in [r#"{"Id":"f","Type":"Movie"}"#, r#"{"Id":"e","Type":"Episode"}"#, r#"{"Id":"e","Type":"Episode","SeriesName":"Show"}"#] {
+        assert bloodfin.api.parse<bloodfin.api.Item>(std.bytes.of_str(json)) is .Some(item) && show_of(item).is_none()
+    }
+}
+
 test "a picked season is kept when the page reloads" {
     let s = in_show(SEASONS)
     answer(mut s, .Episodes { page: s.serial, season: 2 }, 200, r#"{"Items":[{"Id":"e1"}]}"#)

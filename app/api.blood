@@ -1,7 +1,7 @@
 /// The parts of Jellyfin's HTTP API that BloodFin uses.
 namespace bloodfin.api
 
-pub const VERSION: str = "0.4.0"
+pub const VERSION: str = "0.5.0"
 pub const TICKS_PER_MS: i64 = 10_000
 
 @derive(std.Json)

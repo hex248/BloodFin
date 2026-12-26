@@ -275,6 +275,14 @@ priv fn heading(item: bloodfin.api.Item) -> str {
     if item.is("Episode") && item.series_name is .Some(name) { name.clone() } else { item.title() }
 }
 
+/// Where an episode's show is, at the season the episode is in. Nothing for anything else.
+pub fn show_of(item: bloodfin.api.Item) -> Option<Msg> {
+    if !item.is("Episode") { return .None }
+    let .Some(id) = item.series_id.clone() else { return .None }
+    let .Some(name) = item.series_name.clone() else { return .None }
+    .Some(.OpenShow { id, name, season: item.season_id.clone() ?? "" })
+}
+
 priv fn draw_card(s: State, item: bloodfin.api.Item, g: Gallery, ix: u64, w: f32, wide: bool, plays: bool, mut v: ui.View<Msg>) {
     let h = if wide { w * 9.0 / 16.0 } else { w * 1.5 }
     let open: Msg = .OpenItem { id: item.id.clone(), name: item.title(), kind: item.kind.clone() ?? "" }
@@ -298,9 +306,21 @@ priv fn draw_card(s: State, item: bloodfin.api.Item, g: Gallery, ix: u64, w: f32
         }
         v.describe(0, item.title())
         v.col("about", ui.Box { w: .Fixed(w), gap: 3.0 }) { mut v =>
-            if plays { v.on_click(move open) }
-            line(mut v, "title", heading(item), w, ink(14.0, MEDIUM, TEXT))
-            line(mut v, "more", subtitle(item), w, ink(12.5, REGULAR, FAINT))
+            if show_of(item) is .Some(show) {
+                let style = v.style(clickable())
+                v.col("show", ui.Box { w: .Fixed(w), style }) { mut v =>
+                    v.on_click(show.clone())
+                    line(mut v, "title", heading(item), w, ui.Style { hover_color: .Some(rgb(ACCENT_HOVER)), inherit_hover: true, ..ink(14.0, MEDIUM, TEXT) })
+                }
+                v.col("episode", ui.Box { w: .Fixed(w), style }) { mut v =>
+                    if plays { v.on_click(move open) }
+                    line(mut v, "more", subtitle(item), w, ui.Style { hover_color: .Some(rgb(if plays { TEXT } else { FAINT })), inherit_hover: true, ..ink(12.5, REGULAR, FAINT) })
+                }
+            } else {
+                if plays { v.on_click(move open) }
+                line(mut v, "title", heading(item), w, ink(14.0, MEDIUM, TEXT))
+                line(mut v, "more", subtitle(item), w, ink(12.5, REGULAR, FAINT))
+            }
         }
     }
 }
@@ -529,7 +549,7 @@ priv fn draw_detail(s: State, page: Page, g: Gallery, mut v: ui.View<Msg>) {
 
 priv fn draw_about(page: Page, item: bloodfin.api.Item, w: f32, mut v: ui.View<Msg>) {
     if item.is("Episode") && item.series_name is .Some(show) {
-        words(mut v, "show", show, ink(16.0, SEMIBOLD, MUTED))
+        if show_of(item) is .Some(open) { link(mut v, "show", show, w, open.clone()) } else { words(mut v, "show", show, ink(16.0, SEMIBOLD, MUTED)) }
     }
     let title = v.style(ink(38.0, BOLD, TEXT))
     v.text_box("title", item.title(), .Fixed(w), .Hug, title)
