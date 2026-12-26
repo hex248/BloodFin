@@ -341,3 +341,11 @@ test "cast and directors lead to their own pages, and genres to theirs" {
     let genres = genre_names(film)
     assert genres.len() == 1 && genres[0].open is .OpenGenre { genre } && genre == "Drama"
 }
+
+test "facts about an episode start with its number, if it has one" {
+    let item = bloodfin.api.Item { kind: .Some("Episode"), production_year: .Some(2001) }
+    assert facts(item) == "2001"
+    item.index_number = .Some(2)
+    item.parent_index_number = .Some(1)
+    assert facts(item) == "S1:E2   ·   2001"
+}

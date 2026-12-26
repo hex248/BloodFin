@@ -19,7 +19,12 @@ pub struct PlayerReading {
     pub paused: bool
     pub buffering: bool
     pub muted: bool
+    /// There is a picture, and not just sound.
+    pub picture: bool
 }
+
+/// How long a file may play without a picture before that counts as not being able to show it.
+priv const BLIND_MS: u64 = 3000
 
 /// Starts an item. A show starts at its next unwatched episode.
 pub fn State.play(mut s: State, id: str, from_start: bool) {
@@ -65,6 +70,8 @@ priv fn State.request_stream(mut s: State) {
     s.play.status = .Loading
     // the old stream may play on until the new one arrives, but its news no longer counts.
     s.play.load = 0
+    s.play.picture_settled = false
+    s.play.blind_since_ms = .None
     s.send(.PlaybackInfo { play: s.play.serial }, "POST", "/Items/${s.play.item.id}/PlaybackInfo?userId=${s.session.user}", body)
 }
 
@@ -557,6 +564,7 @@ pub fn State.on_player(mut s: State, r: PlayerReading) {
         }
         s.push(.MediaProgress { seeked: false })
         s.skip_automatically()
+        s.watch_for_picture(r.picture)
     }
     if r.status is .Failed && !(was is .Failed) {
         if s.play.transcoding || s.play.convert { s.fail_playback("This couldn't be played.") } else {
@@ -569,6 +577,27 @@ pub fn State.on_player(mut s: State, r: PlayerReading) {
         s.play.position_ms = s.play.duration_ms
         if s.saved.settings.autoplay_next && s.has_next() { s.play_next() } else { s.close_player() }
     }
+}
+
+/// Has the server convert a file that has a picture but only plays its sound.
+priv fn State.watch_for_picture(mut s: State, picture: bool) {
+    if picture { s.play.picture_settled = true }
+    if s.play.picture_settled || s.play.transcoding || s.streams("Video").is_empty() { return }
+    if s.play.paused || s.play.buffering {
+        s.play.blind_since_ms = .None
+        return
+    }
+    let since = s.play.blind_since_ms ?? s.now_ms
+    s.play.blind_since_ms = .Some(since)
+    if s.now_ms < since + BLIND_MS { return }
+    s.play.picture_settled = true
+    if !s.play.source.supports_transcoding {
+        s.notify("This file's picture can't be shown here, and the server can't convert it.")
+        return
+    }
+    s.play.convert = true
+    s.notify("This file's picture can't be shown here, so the server is converting it.")
+    s.request_stream()
 }
 
 priv fn State.skip_automatically(mut s: State) {

@@ -1,7 +1,7 @@
 /// The parts of Jellyfin's HTTP API that BloodFin uses.
 namespace bloodfin.api
 
-pub const VERSION: str = "0.8.0"
+pub const VERSION: str = "0.8.1"
 pub const TICKS_PER_MS: i64 = 10_000
 
 @derive(std.Json)
@@ -180,6 +180,8 @@ pub struct Source {
     pub id: Option<str> = .None
     @std.Json(rename: "ETag") pub etag: Option<str> = .None
     pub supports_direct_play: bool = false
+    /// Whether the server could convert this if asked. It doesn't say why not.
+    pub supports_transcoding: bool = true
     pub transcoding_url: Option<str> = .None
     pub run_time_ticks: Option<i64> = .None
     pub default_audio_stream_index: Option<i64> = .None

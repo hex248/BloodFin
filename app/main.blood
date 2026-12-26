@@ -255,6 +255,9 @@ priv fn drain_native(mut s: State, mut desk: Desk, mut g: Gallery, jobs: std.syn
 priv fn read_player(mut s: State) -> bool needs { native.PlayerHost } {
     let f: [i64; 9] = [0; 9]
     native.PlayerHost.state(mut f)
+    // mpv plays on with just the sound when it can't decode the picture, and then has no size for it.
+    let size: [u8; 16] = [0; 16]
+    let picture = s.play.picture_settled || (f[0] == 2 && native.PlayerHost.get(b"dwidth", mut size) > 0)
     s.on_player(PlayerReading {
         status: match f[0] {
             1 => .Loading
@@ -264,7 +267,7 @@ priv fn read_player(mut s: State) -> bool needs { native.PlayerHost } {
             _ => .Idle
         }
         position_ms: f[1], duration_ms: f[2], paused: f[3] != 0, buffering: f[4] != 0
-        muted: f[6] != 0, cached_ms: f[7], load: f[8]
+        muted: f[6] != 0, cached_ms: f[7], load: f[8], picture
     })
     true
 }
