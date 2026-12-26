@@ -474,6 +474,7 @@ priv fn hero_facts(item: bloodfin.api.Item) -> str {
 pub fn facts(item: bloodfin.api.Item) -> str {
     if item.is("Person") { return if item.production_year is .Some(year) { "Born $year" } else { "" } }
     let parts: Vec<str> = []
+    if item.is("Episode") && !item.episode_code().is_empty() { parts.push(item.episode_code()) }
     if item.production_year is .Some(year) { parts.push("$year") }
     if item.official_rating is .Some(rating) { parts.push(rating.clone()) }
     if item.runtime_ms() > 0 && !(item.is("Series") || item.is("BoxSet")) { parts.push(runtime(item.runtime_ms())) }
@@ -585,7 +586,7 @@ priv fn draw_about(s: State, page: Page, item: bloodfin.api.Item, w: f32, mut v:
     }
     let title = v.style(ink(38.0, BOLD, TEXT))
     v.text_box("title", item.title(), .Fixed(w), .Hug, title)
-    let line_of_facts = if item.is("Episode") { "${item.episode_code()}   ·   ${facts(item)}" } else { facts(item) }
+    let line_of_facts = facts(item)
     if !line_of_facts.is_empty() { words(mut v, "facts", line_of_facts, ink(14.5, MEDIUM, MUTED)) }
     if !item.is("Person") { draw_actions(page, item, mut v) }
     if item.overview is .Some(text) { paragraph(mut v, "overview", text, w, 7, ui.Style { ..ink(15.0, REGULAR, TEXT) }) }

@@ -11,10 +11,12 @@ priv const CONVERTED: str = r#"{"PlaySessionId":"ps","MediaSources":[{"Id":"src"
 /// An intro from 1:00 to 2:00, and credits from 28:00 to the end at 30:00.
 priv const SEGMENTS: str = r#"{"Items":[{"Type":"Intro","StartTicks":600000000,"EndTicks":1200000000},{"Type":"Outro","StartTicks":16800000000,"EndTicks":18000000000}]}"#
 
-priv fn read_player_at(mut s: State, status: PlayStatus, position_ms: i64) {
+priv fn read_player_at(mut s: State, status: PlayStatus, position_ms: i64) { read_picture(mut s, status, position_ms, true) }
+
+priv fn read_picture(mut s: State, status: PlayStatus, position_ms: i64, picture: bool) {
     s.on_player(PlayerReading {
         load: s.play.load, status, position_ms, duration_ms: s.play.duration_ms, cached_ms: 0
-        paused: s.play.paused, buffering: false, muted: s.play.muted
+        paused: s.play.paused, buffering: false, muted: s.play.muted, picture
     })
 }
 
@@ -197,7 +199,7 @@ test "pausing is reported on the next tick and lets the screen sleep" {
     s.out = []
     tell(mut s, .TogglePause)
     assert told(s) == "pause=yes " && !s.play.paused
-    s.on_player(PlayerReading { load: s.play.load, status: .Playing, position_ms: 0, duration_ms: 0, cached_ms: 0, paused: true, buffering: false, muted: false })
+    s.on_player(PlayerReading { load: s.play.load, status: .Playing, position_ms: 0, duration_ms: 0, cached_ms: 0, paused: true, buffering: false, muted: false, picture: true })
     let sleeps = false
     for x in s.out { if x is .Awake { on } && !on { sleeps = true } }
     assert sleeps && s.play.duration_ms == 7_200_000
@@ -231,6 +233,65 @@ test "a file that won't play is converted from the same place, once" {
     // the next item gets its own chance.
     tell(mut s, .Play { id: "m1", from_start: false })
     assert !s.play.convert
+}
+
+/// Plays a film for four seconds from 10:00 with only its sound.
+priv fn listening(info: str) -> State {
+    let s = signed_in()
+    tell(mut s, .Play { id: "m1", from_start: false })
+    serve(mut s, MOVIE, info)
+    s.out = []
+    for i in 0..9 {
+        if s.play.load == 0 { break }
+        s.now_ms = 1000 + i * 500
+        read_picture(mut s, .Playing, 600_000 + i.to_i64() * 500, false)
+    }
+    s
+}
+
+test "a file that only plays its sound is converted from the same place, once" {
+    let s = listening(DIRECT)
+    let play = s.play.serial
+    let sent = request(s, .PlaybackInfo { play })
+    assert sent.contains(r#""EnableDirectPlay":false"#) && sent.contains(r#""StartTimeTicks":6030000000,"#) && s.notice.contains("picture")
+    answer(mut s, .PlaybackInfo { play }, 200, CONVERTED)
+    s.play.load += 1
+    for i in 0..9 {
+        s.now_ms += 1000
+        read_picture(mut s, .Playing, 603_000, false)
+    }
+    assert asked(s, "/PlaybackInfo") == 1 && s.play.status is .Playing
+}
+
+test "the sound plays on when the server can't convert the picture" {
+    let s = listening(DIRECT.replace("\"SupportsDirectPlay\":true", "\"SupportsDirectPlay\":true,\"SupportsTranscoding\":false"))
+    assert asked(s, "/PlaybackInfo") == 0 && s.play.status is .Playing && s.notice.contains("can't convert")
+    // said once.
+    s.notice = ""
+    s.now_ms += 9000
+    read_picture(mut s, .Playing, 620_000, false)
+    assert s.notice.is_empty()
+}
+
+test "a picture that is only late, or was never there, needs no converting" {
+    // sound with nothing to see.
+    assert asked(listening(DIRECT.replace("\"Type\":\"Video\"", "\"Type\":\"EmbeddedImage\"")), "/PlaybackInfo") == 0
+    let s = signed_in()
+    tell(mut s, .Play { id: "m1", from_start: false })
+    serve(mut s, MOVIE, DIRECT)
+    s.out = []
+    read_picture(mut s, .Playing, 600_000, false)
+    // time spent waiting for the network doesn't count.
+    s.now_ms += 60_000
+    s.on_player(PlayerReading { load: s.play.load, status: .Playing, position_ms: 600_000, duration_ms: 0, cached_ms: 0, paused: false, buffering: true, muted: false, picture: false })
+    s.now_ms += 1000
+    read_picture(mut s, .Playing, 600_500, false)
+    s.now_ms += 1000
+    read_picture(mut s, .Playing, 601_000, true)
+    // a picture that was there once stays settled.
+    s.now_ms += 9000
+    read_picture(mut s, .Playing, 610_000, false)
+    assert asked(s, "/PlaybackInfo") == 0 && s.notice.is_empty()
 }
 
 test "the end of an episode starts the next from its beginning" {
@@ -356,7 +417,7 @@ test "news about an earlier item or stream is ignored" {
     assert s.play.status is .Loading && s.play.item.id.is_empty() && s.play.segments.is_empty() && s.out.is_empty()
     serve(mut s, EPISODE, DIRECT)
     s.play.load = 7
-    s.on_player(PlayerReading { load: 6, status: .Ended, position_ms: 0, duration_ms: 0, cached_ms: 0, paused: false, buffering: false, muted: false })
+    s.on_player(PlayerReading { load: 6, status: .Ended, position_ms: 0, duration_ms: 0, cached_ms: 0, paused: false, buffering: false, muted: false, picture: true })
     assert s.play.status is .Loading && s.play.active
     tell(mut s, .ClosePlayer)
     s.out = []
@@ -393,7 +454,7 @@ test "changing a converted stream ignores the old one until the new one plays" {
     let old = s.play.load
     s.out = []
     tell(mut s, .PickAudio { index: 2 })
-    s.on_player(PlayerReading { load: old, status: .Playing, position_ms: 601_000, duration_ms: 0, cached_ms: 0, paused: false, buffering: false, muted: false })
+    s.on_player(PlayerReading { load: old, status: .Playing, position_ms: 601_000, duration_ms: 0, cached_ms: 0, paused: false, buffering: false, muted: false, picture: true })
     assert s.play.status is .Loading && starts(s) == 0
     answer(mut s, .PlaybackInfo { play: s.play.serial }, 200, CONVERTED)
     s.play.load = old + 1

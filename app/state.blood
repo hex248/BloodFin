@@ -296,6 +296,10 @@ pub struct Playing {
     pub transcoding: bool = false
     /// The file itself didn't play, so only a converted stream will do.
     pub convert: bool = false
+    /// The stream has shown its picture, or there is nothing more to do about it.
+    pub picture_settled: bool = false
+    /// Since when it has been playing without one.
+    pub blind_since_ms: Option<u64> = .None
     pub audio: Option<i64> = .None
     pub subtitle: Option<i64> = .None
     /// The tracks picked by hand since the player opened, for the rest of its queue.
