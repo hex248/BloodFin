@@ -24,9 +24,11 @@ priv fn filter_chips(page: Page) -> Vec<FilterChip> {
     ]
     if page.has_genres() {
         chips.push(FilterChip { key: "genre", label: if page.genre.is_empty() { "Genre" } else { page.genre.clone() }, after: down.clone(), on: !page.genre.is_empty(), leads: true, msg: .ToggleMenu { menu: .Genres } })
-        chips.push(FilterChip { key: "year", label: if page.year == 0 { "Year" } else { "${page.year}" }, after: down.clone(), on: page.year != 0, msg: .ToggleMenu { menu: .Years } })
     }
-    chips.push(FilterChip { key: "letter", label: if page.letter.is_empty() { "A-Z" } else { page.letter.clone() }, after: down, on: !page.letter.is_empty(), leads: !page.has_genres(), msg: .ToggleMenu { menu: .Letters } })
+    if page.has_years() {
+        chips.push(FilterChip { key: "year", label: if page.year == 0 { "Year" } else { "${page.year}" }, after: down.clone(), on: page.year != 0, leads: !page.has_genres(), msg: .ToggleMenu { menu: .Years } })
+    }
+    chips.push(FilterChip { key: "letter", label: if page.letter.is_empty() { "A-Z" } else { page.letter.clone() }, after: down, on: !page.letter.is_empty(), leads: !page.has_years(), msg: .ToggleMenu { menu: .Letters } })
     for (key, label, sort) in [("name", "Name", Sort.Name), ("added", "Added", Sort.Added), ("released", "Released", Sort.Released), ("rating", "Rating", Sort.Rating)] {
         let on = page.sort == sort
         chips.push(FilterChip { key: key.clone(), label: label.clone(), after: if on { way.clone() } else { "" }, on, leads: sort is .Name, msg: .SortBy { sort } })

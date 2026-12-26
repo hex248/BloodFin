@@ -311,3 +311,33 @@ test "shifting a row stays on its items" {
     tell(mut s, .ShiftRow { row: 9, by: 1 })
     assert s.pages[0].rows[1].first == 0
 }
+
+test "a person's page lists what they were in, episodes apart" {
+    let s = signed_in()
+    tell(mut s, .OpenItem { id: "mia", name: "Mia", kind: "Person" })
+    let page = s.serial
+    answer(mut s, .Detail { page }, 200, r#"{"Id":"mia","Name":"Mia","Type":"Person"}"#)
+    let films = request(s, .PageItems { page })
+    assert films.contains("&personIds=mia&") && films.contains("includeItemTypes=Movie,Series&")
+    assert request(s, .Row { page, row: 0 }).contains("&personIds=mia&") && request(s, .Row { page, row: 0 }).contains("includeItemTypes=Episode&")
+    assert asked(s, "/Similar") == 0
+    answer(mut s, .PageItems { page }, 200, r#"{"Items":[{"Id":"a"},{"Id":"b"}],"TotalRecordCount":2}"#)
+    answer(mut s, .Row { page, row: 0 }, 200, r#"{"Items":[{"Id":"e"}],"TotalRecordCount":1}"#)
+    assert shown(s.pages[1].items) == "a b " && shown(s.pages[1].rows[0].items) == "e "
+    // reloading doesn't add a second row.
+    answer(mut s, .Detail { page }, 200, r#"{"Id":"mia","Name":"Mia","Type":"Person"}"#)
+    assert s.pages[1].rows.len() == 1
+}
+
+test "cast and directors lead to their own pages, and genres to theirs" {
+    let film = bloodfin.api.parse<bloodfin.api.Item>(std.bytes.of_str(r#"{"Id":"f","Genres":["Drama"],"People":[{"Id":"g","Name":"Guest","Type":"GuestStar"},{"Id":"t","Name":"Tom","Type":"Actor"},{"Name":"Una","Type":"Actor"},{"Id":"d","Name":"Dee","Type":"Director"},{"Id":"w","Name":"Will","Type":"Writer"}]}"#)) ?? bloodfin.api.Item {}
+    let people = film.people.clone() ?? []
+    let cast = people_named(people, ["Actor", "GuestStar"], 12)
+    assert cast.len() == 3 && cast[0].text == "Tom" && cast[2].text == "Guest"
+    assert cast[0].open is .OpenItem { id, .. } && id == "t"
+    // the server doesn't know who that is.
+    assert cast[1].open is .None
+    assert people_named(people, ["Actor", "GuestStar"], 2).len() == 2 && people_named(people, ["Director"], 3).len() == 1
+    let genres = genre_names(film)
+    assert genres.len() == 1 && genres[0].open is .OpenGenre { genre } && genre == "Drama"
+}
