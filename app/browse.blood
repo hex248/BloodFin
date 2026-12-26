@@ -73,6 +73,31 @@ pub fn State.open_genre(mut s: State, genre: str) {
     s.open_page(Page { serial: 0, kind: .Library, title: genre.clone(), of: "genre", genre: genre.clone() })
 }
 
+/// Asks for a random film or show.
+pub fn State.roll(mut s: State) {
+    s.menu = .None
+    // one to spare, in case the first is the one on screen.
+    s.get(.Rolled { page: s.pages[s.pages.len() - 1].serial }, "/Items?userId=${s.session.user}&recursive=true&includeItemTypes=Movie,Series&sortBy=Random&limit=2&$CARD_FIELDS")
+}
+
+priv fn State.on_rolled(mut s: State, page: u64, status: i64, body: [u8]) {
+    let at = s.pages.len() - 1
+    // the viewer has moved on, or an earlier roll already led somewhere.
+    if s.pages[at].serial != page || s.play.active { return }
+    if status != 200 {
+        s.notify("Couldn't pick anything. ${failure_text(status)}")
+        return
+    }
+    let found = read_items(body).items
+    if found.is_empty() {
+        s.notify("There are no films or shows to pick from.")
+        return
+    }
+    let item = if found.len() > 1 && found[0].id == s.pages[at].id { found[1].clone() } else { found[0].clone() }
+    if s.pages[at].rolled { let _ = s.pages.pop() ?? Page { serial: 0, kind: .Home, title: "" } }
+    s.open_page(Page { serial: 0, kind: .Detail, title: item.title(), id: item.id.clone(), rolled: true })
+}
+
 pub fn State.reload(mut s: State) {
     if !s.pages.is_empty() { s.load_page(s.pages.len() - 1) }
 }
@@ -293,6 +318,10 @@ pub fn State.on_page_answer(mut s: State, tag: Tag, status: i64, body: [u8]) -> 
     let serial = match tag {
         .Views => {
             s.on_views(status, body)
+            return true
+        }
+        .Rolled { page } => {
+            s.on_rolled(page, status, body)
             return true
         }
         .Marked { mark } => {
