@@ -39,6 +39,8 @@ void     bf_player_state(int64_t *out, size_t len);
 // strings are utf-8 without a terminator. answers the number of the new load, 0 on failure.
 uint32_t bf_player_load(const uint8_t *url, size_t url_len, const uint8_t *auth, size_t auth_len,
                         const uint8_t *title, size_t title_len, uint64_t start_ms);
+// goes to an exact place in what is playing.
+void     bf_player_seek(uint64_t ms);
 // nul-separated mpv command words.
 uint32_t bf_player_command(const uint8_t *words, size_t len);
 uint32_t bf_player_set(const uint8_t *name, size_t name_len, const uint8_t *value, size_t value_len);

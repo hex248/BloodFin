@@ -56,6 +56,7 @@ priv fn told(s: State) -> str {
     let out = ""
     for x in s.out {
         if x is .Set { name, value } { out.push("$name=$value ") }
+        if x is .Seek { ms } { out.push("seek=$ms ") }
         if x is .Command { words } { out.push("${std.text.join(words, ",")} ") }
     }
     out
@@ -349,14 +350,14 @@ test "an intro can be skipped until its last second" {
     assert told(s).is_empty()
     read_player_at(mut s, .Playing, 70_000)
     tell(mut s, .SkipSegment)
-    assert told(s) == "seek,120.000,absolute "
+    assert told(s) == "seek=120000 "
 }
 
 test "automatic skipping leaves an intro alone after seeking back into it" {
     let s = watching_episode()
     s.saved.settings.skip = .Auto
     read_player_at(mut s, .Playing, 60_500)
-    assert told(s) == "seek,120.000,absolute " && s.play.position_ms == 120_000
+    assert told(s) == "seek=120000 " && s.play.position_ms == 120_000
     s.out = []
     read_player_at(mut s, .Playing, 120_000)
     read_player_at(mut s, .Playing, 80_000)
@@ -395,7 +396,7 @@ test "seeking stays inside the film" {
     tell(mut s, .SeekBy { ms: 10_050 })
     tell(mut s, .SeekBy { ms: 9_000_000 })
     tell(mut s, .Scrub { at: 0.25, done: false })
-    assert told(s) == "seek,0.000,absolute seek,10.050,absolute seek,7199.000,absolute "
+    assert told(s) == "seek=0 seek=10050 seek=7199000 "
     tell(mut s, .Scrub { at: 0.25, done: true })
     assert s.play.position_ms == 1_800_000 && s.play.scrub.is_none()
     s.play.status = .Loading
@@ -511,7 +512,7 @@ test "stepping through chapters returns to the start of this one before the one 
     read_player_at(mut s, .Playing, 605_000)
     s.out = []
     tell(mut s, .StepChapter { by: -1 })
-    assert told(s) == "seek,600.000,absolute " && s.notice == "Middle"
+    assert told(s) == "seek=600000 " && s.notice == "Middle"
     tell(mut s, .StepChapter { by: -1 })
     tell(mut s, .StepChapter { by: -1 })
     assert s.play.position_ms == 0
