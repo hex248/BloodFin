@@ -10,6 +10,8 @@ pub enum Msg {
     OpenItem { id: str, name: str, kind: str }
     OpenShow { id: str, name: str, season: str }
     OpenGenre { genre: str }
+    /// Opens a random film or show.
+    Roll
     OpenSearch
     OpenFavorites
     OpenSettings
@@ -143,6 +145,8 @@ pub enum Tag {
     Similar { page: u64 }
     /// The genres and years of a library.
     Choices { page: u64 }
+    /// Something random, asked for on `page`.
+    Rolled { page: u64 }
     Playlists { adding: u64 }
     Added { adding: u64 }
     Removed { removal: u64 }
@@ -226,6 +230,8 @@ pub struct Page {
     pub item: Option<bloodfin.api.Item> = .None
     pub seasons: Vec<bloodfin.api.Item> = []
     pub season: str = ""
+    /// Chosen at random, so another roll takes its place.
+    pub rolled: bool = false
     /// The playlist can be changed by whoever is signed in.
     pub can_edit: bool = false
     pub edit: Edit = Edit {}

@@ -10,6 +10,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .OpenItem { id, name, kind } => s.open_item(id, name, kind)
         .OpenShow { id, name, season } => s.open_show(id, name, season)
         .OpenGenre { genre } => s.open_genre(genre)
+        .Roll => s.roll()
         .OpenSearch => {
             s.open_simple(.Search, "Search")
             s.focus = ui.key("app").child("page-${s.serial}").child("listing").child("find").child("query")

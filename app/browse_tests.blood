@@ -349,3 +349,42 @@ test "facts about an episode start with its number, if it has one" {
     item.parent_index_number = .Some(1)
     assert facts(item) == "S1:E2   ·   2001"
 }
+
+test "a roll opens a random film or show, and the next one takes its place" {
+    let s = in_library(500)
+    tell(mut s, .Roll)
+    let page = s.serial
+    let sent = request(s, .Rolled { page })
+    assert sent.contains("&sortBy=Random") && sent.contains("&includeItemTypes=Movie,Series") && !sent.contains("parentId")
+    // pressed twice, but only the first answer counts.
+    answer(mut s, .Rolled { page }, 200, r#"{"Items":[{"Id":"m","Name":"M","Type":"Movie"},{"Id":"n","Name":"N","Type":"Series"}]}"#)
+    answer(mut s, .Rolled { page }, 200, r#"{"Items":[{"Id":"x","Type":"Movie"}]}"#)
+    assert s.pages.len() == 3 && s.pages[2].id == "m" && asked(s, "/Items/m?") == 1
+    // never the same one again while there is another.
+    tell(mut s, .Roll)
+    answer(mut s, .Rolled { page: s.serial }, 200, r#"{"Items":[{"Id":"m","Name":"M","Type":"Movie"},{"Id":"n","Name":"N","Type":"Series"}]}"#)
+    assert s.pages.len() == 3 && s.pages[2].id == "n"
+    // something opened from there stays when rolling again.
+    tell(mut s, .OpenItem { id: "p", name: "P", kind: "Person" })
+    tell(mut s, .Roll)
+    answer(mut s, .Rolled { page: s.serial }, 200, r#"{"Items":[{"Id":"m","Type":"Movie"}]}"#)
+    assert s.pages.len() == 5
+    for _ in 0..3 { tell(mut s, .GoBack) }
+    assert s.pages[top(s)].id == "lib"
+}
+
+test "a roll that comes to nothing leaves the page alone" {
+    let s = in_library(500)
+    let page = s.serial
+    tell(mut s, .Roll)
+    answer(mut s, .Rolled { page }, 200, r#"{"Items":[]}"#)
+    assert s.pages.len() == 2 && s.notice.contains("no films or shows")
+    tell(mut s, .Roll)
+    answer(mut s, .Rolled { page }, 500, "")
+    assert s.pages.len() == 2 && s.notice.starts_with("Couldn't pick") && s.pages[1].error.is_empty()
+    // the viewer went elsewhere meanwhile.
+    tell(mut s, .Roll)
+    tell(mut s, .GoBack)
+    answer(mut s, .Rolled { page }, 200, r#"{"Items":[{"Id":"m","Type":"Movie"}]}"#)
+    assert s.pages.len() == 1
+}
