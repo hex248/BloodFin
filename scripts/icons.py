@@ -37,6 +37,12 @@ del icons["GSUB"]
 subsetter = Subsetter(Options(layout_features=[], name_IDs=["*"], notdef_outline=True))
 subsetter.populate(unicodes=[codepoints[name] for name in ICONS])
 subsetter.subset(icons)
+# its left margins are all recorded as 0, and freetype would move every icon left to match.
+for name, (advance, _) in icons["hmtx"].metrics.items():
+    glyph = icons["glyf"][name]
+    glyph.expand(icons["glyf"])
+    glyph.recalcBounds(icons["glyf"])
+    icons["hmtx"][name] = (advance, glyph.xMin)
 rename(icons, "BloodFin Icons")
 icons.save(root / "assets/fonts/BloodFinIcons.ttf")
 
