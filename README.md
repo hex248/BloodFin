@@ -52,7 +52,13 @@ When macOS asks, allow BloodFin to find devices on your network, or it can't rea
 
 ## Install on Windows
 
-There is no download for Windows: you build the installer on your own PC. It needs 64-bit Windows 10 or 11, a processor with AVX2 (most since 2013) and several gigabytes of space for the build tools, and is in beta.
+BloodFin for Windows is in beta, and needs 64-bit Windows 10 or 11. Download the newest `-setup.exe` from the [releases page](https://github.com/hex248/BloodFin/releases) and run it. It installs for you only, and adds BloodFin to the Start menu. Not every release has one.
+
+The installer isn't signed, so Windows may show a "Windows protected your PC" warning. To go on, choose **More info**, then **Run anyway**.
+
+### Build it yourself
+
+This needs a processor with AVX2 (most since 2013) and several gigabytes of space for the build tools.
 
 1. In PowerShell, install the build tools. Windows asks for permission a few times:
 
@@ -85,11 +91,13 @@ There is no download for Windows: you build the installer on your own PC. It nee
    "C:\Program Files\Git\bin\bash.exe" -c "scripts/setup && scripts/build && packaging/win/package"
    ```
 
-4. Run the `-setup.exe` it made in `dist`. It installs for you only, and adds BloodFin to the Start menu.
+4. Run the `-setup.exe` it made in `dist`.
 
 ## Update on macOS or Windows
 
-Close BloodFin and run `git pull` in the `BloodFin` folder. Then repeat step 3 without the `git clone` line, and on Windows step 4 as well. On macOS, delete the old app from Applications before copying the new one. macOS may ask whether the new build can use your saved sign-ins.
+If you downloaded the Windows installer, close BloodFin and run the newer one.
+
+If you built it yourself, close BloodFin and run `git pull` in the `BloodFin` folder. Then repeat step 3 without the `git clone` line, and on Windows step 4 as well. On macOS, delete the old app from Applications before copying the new one. macOS may ask whether the new build can use your saved sign-ins.
 
 ## Build and run on Linux
 
