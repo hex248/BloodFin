@@ -32,8 +32,8 @@ There is no download for macOS: you build the app on your own Mac. It needs an A
 2. Install Blood, then open a new terminal:
 
    ```sh
-   curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.sh
-   sh install.sh --version 0.0.22
+   curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.26/tools/install/install.sh
+   sh install.sh --version 0.0.26
    echo 'export PATH="$HOME/.blood/bin:$PATH"' >> ~/.zprofile
    ```
 
@@ -74,8 +74,8 @@ This needs a processor with AVX2 (most since 2013) and several gigabytes of spac
 
    ```powershell
    cd $HOME
-   Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.ps1 -OutFile install-blood.ps1
-   powershell -ExecutionPolicy Bypass -File install-blood.ps1 -Version 0.0.22
+   Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/v0.0.26/tools/install/install.ps1 -OutFile install-blood.ps1
+   powershell -ExecutionPolicy Bypass -File install-blood.ps1 -Version 0.0.26
    git clone https://github.com/microsoft/vcpkg
    .\vcpkg\bootstrap-vcpkg.bat
    ```
