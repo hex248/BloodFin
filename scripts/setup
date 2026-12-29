@@ -3,8 +3,8 @@
 # windows runs this in git bash, from a visual studio developer prompt.
 set -eu
 
-blood_version=0.0.22
-blood_sha=ea5e116076cce0174282de8d9c7b2ba24ef6f4e2511085ef8c5291ae9c4f0fcb
+blood_version=0.0.26
+blood_sha=9f8c3d6cc20dab58c10172449c97c37328db9f6a08522da2ee43ab48b96d862b
 wgpu_version=v29.0.1.1
 wgpu_commit=6aed50955d934ac36049ba8d002034841633ae02
 mpv_windows=mpv-dev-x86_64-20261108-git-55d3feb45c.7z
@@ -83,7 +83,7 @@ mkdir "$tmp/blood"
 tar xzf "$tmp/blood.tar.gz" -C "$tmp/blood" --strip-components=1 "blood-$blood_version/LICENSE" "blood-$blood_version/pkg"
 rm -rf "$root/pkg"
 mkdir "$root/pkg"
-for package in ui abi image verify; do cp -r "$tmp/blood/pkg/$package" "$root/pkg/"; done
+for package in ui abi color gpu image motion verify; do cp -r "$tmp/blood/pkg/$package" "$root/pkg/"; done
 cp "$tmp/blood/LICENSE" "$root/pkg/LICENSE"
 for patch in "$root"/patches/*.patch; do
     patch -d "$root" -p1 --quiet < "$patch"

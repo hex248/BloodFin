@@ -1,7 +1,7 @@
 diff -ru a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
-@@ -858,7 +858,8 @@
+@@ -1079,7 +1079,8 @@
          destroy_shell(s, false);
          return 0uLL;
      }
@@ -10,8 +10,8 @@ diff -ru a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
 +    if (s->kind == UI_SURFACE_WAYLAND || (s->is_panel && s->x11_argb_colormap)) {
          ui_gpu_enable_transparency(s->gpu);
      }
-     uint64_t handle = ui_host_table_alloc(&g_shells, s);
-@@ -2087,6 +2088,14 @@
+     ui_gpu_set_theme(s->gpu, s->theme_light);
+@@ -2416,6 +2417,14 @@
      return s->kind == UI_SURFACE_HEADLESS ? 1u : 0u;
  }
  
@@ -29,7 +29,7 @@ diff -ru a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
 diff -ru a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
 --- a/pkg/ui/linux/shell_linux.h
 +++ b/pkg/ui/linux/shell_linux.h
-@@ -181,6 +181,9 @@
+@@ -177,6 +177,9 @@
      bool                  configured;
      int32_t               pending_w, pending_h;
      bool                  pending_full;
@@ -39,7 +39,7 @@ diff -ru a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
      bool                  acked_full; // the last acked configure was fullscreen
      double                ptr_x, ptr_y;
      bool                  axis_fine;
-@@ -323,6 +326,7 @@
+@@ -342,6 +345,7 @@
  UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s);
  UI_LINUX_INTERNAL void     wayland_set_title(LinuxShell *s);
  UI_LINUX_INTERNAL uint64_t wayland_set_cursor(LinuxShell *s, uint32_t kind);
@@ -47,7 +47,7 @@ diff -ru a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
  UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMetrics *out);
  #if UI_LINUX_HAS_TEXT_INPUT
  UI_LINUX_INTERNAL uint64_t wayland_sync_ime_cursor(LinuxShell *s, UiImeCursor next);
-@@ -338,6 +342,7 @@
+@@ -357,6 +361,7 @@
  UI_LINUX_INTERNAL void     pump_x11(LinuxShell *s);
  UI_LINUX_INTERNAL void     x11_wait(LinuxShell *s, uint64_t host, int timeout);
  UI_LINUX_INTERNAL void     x11_set_visible(LinuxShell *s);
@@ -58,9 +58,9 @@ diff -ru a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
 diff -ru a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
 --- a/pkg/ui/linux/wayland_linux.c
 +++ b/pkg/ui/linux/wayland_linux.c
-@@ -52,6 +52,16 @@
+@@ -56,6 +56,16 @@
      WaylandRegistry *reg = wayland_registry(s);
-     return reg && reg->surface;
+     return reg && reg->manager;
  }
 +
 +// Lends the window's display and surface so an app can attach its own subsurface. Answers the
@@ -74,8 +74,8 @@ diff -ru a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
 +}
  #endif
  
- #define WL_CLIP_MAX              (4u * 1024u * 1024u)
-@@ -533,6 +543,50 @@
+ #define WL_CLIP_MAX                   (4u * 1024u * 1024u)
+@@ -838,6 +848,50 @@
      return 1uLL;
  }
  
@@ -97,9 +97,9 @@ diff -ru a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
 +void blood_linux_window_action(uint64_t handle, uint32_t action) {
 +    BORROW_SHELL(s, handle);
 +    if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND || !s->xdg_top) return;
-+    if (action == 0u && s->wl_seat && s->ptr_down) {
++    if (action == 0u && s->wl_seat && (s->ptr_buttons & (1u << UI_BUTTON_LEFT))) {
 +        // the compositor takes the pointer, and never sends the release.
-+        s->ptr_down = false;
++        s->ptr_buttons &= (uint8_t)~(1u << UI_BUTTON_LEFT);
 +        push_point(s, EV_UP, xkb_mods(s->xkb_st), -1.0, -1.0);
 +        xdg_toplevel_move(s->xdg_top, s->wl_seat, s->press_serial);
 +    } else if (action == 1u) {
@@ -126,18 +126,21 @@ diff -ru a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
  static void ptr_enter(void *d, struct wl_pointer *p, uint32_t ser, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y) {
      (void)p;
      LinuxShell *s = d;
-@@ -572,16 +626,22 @@
-     LinuxShell *s = d;
-     if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
-     if (button == 0x110u) {
-+        uint32_t edge = state == WL_POINTER_BUTTON_STATE_PRESSED ? resize_edge(s) : XDG_TOPLEVEL_RESIZE_EDGE_NONE;
-+        if (edge != XDG_TOPLEVEL_RESIZE_EDGE_NONE) {
-+            xdg_toplevel_resize(s->xdg_top, s->wl_seat, ser, edge);
-+            return;
+@@ -889,17 +943,25 @@
+     uint32_t btn = 0u;
+     if (wayland_button_code(button, &btn)) {
+         bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
++        if (pressed && btn == UI_BUTTON_LEFT) {
++            uint32_t edge = resize_edge(s);
++            if (edge != XDG_TOPLEVEL_RESIZE_EDGE_NONE) {
++                xdg_toplevel_resize(s->xdg_top, s->wl_seat, ser, edge);
++                return;
++            }
++            s->press_serial = ser;
 +        }
-+        s->press_serial = ser;
-         s->ptr_down = state == WL_POINTER_BUTTON_STATE_PRESSED;
-         push_point(s, s->ptr_down ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
+         uint8_t bit = (uint8_t)(1u << btn);
+         if (pressed) s->ptr_buttons |= bit; else s->ptr_buttons &= (uint8_t)~bit;
+         push_point(s, pressed ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st) | (btn << UI_BUTTON_SHIFT), s->ptr_x, s->ptr_y);
      }
  }
 -// Wayland scrolls down by positive points; the Mac's deltas run the other way, a wheel notch at 24.
@@ -151,7 +154,7 @@ diff -ru a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
      ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = xkb_mods(s->xkb_st), .b = clamp_fp16(dy), .t_ns = mono_ns() });
  }
  static void ptr_frame(void *d, struct wl_pointer *p) { (void)d; (void)p; }
-@@ -720,9 +780,11 @@
+@@ -1039,9 +1101,11 @@
      s->pending_w = w;
      s->pending_h = h;
      s->pending_full = false;
@@ -163,7 +166,7 @@ diff -ru a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
      }
  }
  static void top_close(void *d, struct xdg_toplevel *t) {
-@@ -837,7 +899,10 @@
+@@ -1184,7 +1248,10 @@
  };
  #endif
  
@@ -178,7 +181,7 @@ diff -ru a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
 diff -ru a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
 --- a/pkg/ui/linux/x11_linux.c
 +++ b/pkg/ui/linux/x11_linux.c
-@@ -1659,6 +1659,26 @@
+@@ -2212,6 +2212,26 @@
      return 1u;
  }
  
@@ -216,26 +219,38 @@ diff -ru a/pkg/ui/win/shell_win.c b/pkg/ui/win/shell_win.c
  #include <objbase.h>
  #include <dwmapi.h>
  #include <imm.h>
-@@ -199,6 +200,10 @@
-     wc.style = CS_HREDRAW | CS_VREDRAW;
-     wc.lpfnWndProc = blood_win_wndproc;
-     wc.hInstance = GetModuleHandleW(NULL);
-+    // The program's own icon, whatever its number. Both stay NULL without one.
-+    wchar_t self[MAX_PATH];
-+    DWORD self_len = GetModuleFileNameW(NULL, self, MAX_PATH);
-+    if (self_len > 0 && self_len < MAX_PATH) (void)ExtractIconExW(self, 0, &wc.hIcon, &wc.hIconSm, 1);
+@@ -409,6 +410,10 @@
+             exe_inst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+             GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED
+         );
++        // The program's own icon, whatever its number. Both stay NULL without one.
++        wchar_t self[MAX_PATH];
++        DWORD self_len = wc.hIcon ? 0u : GetModuleFileNameW(NULL, self, MAX_PATH);
++        if (self_len > 0 && self_len < MAX_PATH) (void)ExtractIconExW(self, 0, &wc.hIcon, &wc.hIconSm, 1);
+     }
      wc.hCursor = NULL; // Managed per-window in WM_SETCURSOR
      wc.hbrBackground = NULL; // Avoid white GDI flash before first D3D12 frame
-     wc.lpszClassName = L"BloodUiWindowClass";
-@@ -297,6 +302,7 @@
+@@ -606,6 +611,7 @@
      WINDOWPLACEMENT   saved_placement;
      DWORD             saved_style;
      HCURSOR           hcursor;
 +    bool              cursor_hidden;
      uint32_t          last_mods;
      uint16_t          pending_high_surrogate;
-     char              title[256];
-@@ -1066,6 +1072,10 @@
+     uint16_t          consumed_keys; // Bitmask of win_consumable_key_bit() for suppressed initial presses.
+@@ -1882,9 +1888,9 @@
+         uint32_t p = page_pt < 24u ? 24u : (page_pt > 16384u ? 16384u : page_pt);
+         step_pt = (double)p;
+     } else {
+-        // Windows Settings allows 1..100; 8 pt/unit keeps the default of 3 at 24 pt/notch.
++        // Windows Settings allows 1..100; 30 pt/unit makes the default of 3 move 90 pt/notch.
+         uint32_t u = scroll_units > 100u ? 100u : scroll_units;
+-        step_pt = (double)u * 8.0;
++        step_pt = (double)u * 30.0;
+     }
+     return ((double)delta / (double)WHEEL_DELTA) * step_pt;
+ }
+@@ -2206,6 +2212,10 @@
  
          case WM_SETCURSOR:
              if (LOWORD(lp) == HTCLIENT) {
@@ -246,30 +261,12 @@ diff -ru a/pkg/ui/win/shell_win.c b/pkg/ui/win/shell_win.c
                  SetCursor(s->hcursor ? s->hcursor : LoadCursorW(NULL, IDC_ARROW));
                  return TRUE;
              }
-@@ -1262,7 +1272,7 @@
- 
-         case WM_MOUSEWHEEL: {
-             short delta = (short)HIWORD(wp);
--            double dy = ((double)delta / (double)WHEEL_DELTA) * 24.0;
-+            double dy = ((double)delta / (double)WHEEL_DELTA) * 90.0;
-             (void)push_event_shell(s, (HostEvent){
-                 .kind = EV_SCROLL,
-                 .mods = win_current_mods(),
-@@ -1275,7 +1285,7 @@
- 
-         case WM_MOUSEHWHEEL: {
-             short delta = (short)HIWORD(wp);
--            double dx = -((double)delta / (double)WHEEL_DELTA) * 24.0;
-+            double dx = -((double)delta / (double)WHEEL_DELTA) * 90.0;
-             (void)push_event_shell(s, (HostEvent){
-                 .kind = EV_SCROLL,
-                 .mods = win_current_mods(),
-@@ -1969,12 +1979,21 @@
-     }
+@@ -3723,12 +3733,20 @@
      HCURSOR prev = s->hcursor;
      s->hcursor = LoadCursorW(NULL, idc);
--    if (!s->headless && s->hwnd && s->hcursor != prev) {
-+    if (!s->headless && s->hwnd && s->hcursor != prev && !s->cursor_hidden) {
+     if (!s->headless && s->hwnd && s->hcursor != prev && s->owner_tid == GetCurrentThreadId()
+-        && win_cursor_in_client(s->hwnd)) {
++        && !s->cursor_hidden && win_cursor_in_client(s->hwnd)) {
          SetCursor(s->hcursor);
      }
      return 1uLL;
@@ -280,14 +277,13 @@ diff -ru a/pkg/ui/win/shell_win.c b/pkg/ui/win/shell_win.c
 +    BORROW_SHELL(s, host);
 +    if (!s || s->headless || !s->hwnd || s->cursor_hidden == hidden) return;
 +    s->cursor_hidden = hidden;
-+    POINT at;
-+    if (GetCursorPos(&at) && WindowFromPoint(at) == s->hwnd) SetCursor(hidden ? NULL : s->hcursor ? s->hcursor : LoadCursorW(NULL, IDC_ARROW));
++    if (win_cursor_in_client(s->hwnd)) SetCursor(hidden ? NULL : s->hcursor ? s->hcursor : LoadCursorW(NULL, IDC_ARROW));
 +}
 +
  uint64_t ui_win_debug_error_count(uint64_t host) {
      BORROW_SHELL(s, host);
      if (!s || !s->gpu) return 0uLL;
-@@ -3589,22 +3608,85 @@
+@@ -6101,22 +6119,85 @@
      return n;
  }
  
