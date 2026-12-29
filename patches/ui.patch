@@ -378,3 +378,55 @@ diff -ru a/pkg/ui/win/shell_win.c b/pkg/ui/win/shell_win.c
  }
  
  // 47. blood_ui_font_features (unsupported on Windows; returns 0 cleanly)
+diff -ru a/pkg/ui/view.blood b/pkg/ui/view.blood
+--- a/pkg/ui/view.blood
++++ b/pkg/ui/view.blood
+@@ -2762,6 +2762,39 @@
+     .None
+ }
+ 
++/// Longest value `measured_stops` measures, in bytes: each stop takes an entry of the measure cache.
++priv const MAX_MEASURED_FIELD: u64 = 256
++
++/// Where the caret goes in a plain `View.field`, whose engine-held state is never laid out. Answers
++/// 0 for a value that is empty, too long, right to left or not measured yet, which leaves evenly
++/// spaced stops.
++priv fn measured_stops<Msg>(mut v: View<Msg>, value: str, font: Font) -> u32 {
++    if v.measure.handle == 0 || value.is_empty() || value.len() > MAX_MEASURED_FIELD { return 0 }
++    for c in value.chars() {
++        if ui.bidi_class(c) is ui.tokens.BIDI_R | ui.tokens.BIDI_AL | ui.tokens.BIDI_AN { return 0 }
++    }
++    let first = v.field_stops.len()
++    let missed_before = v.measure_miss
++    v.measure_miss = false
++    v.field_stops.push(ui.authority.GlyphStop { byte: 0, x: 0.0 })
++    let count: u32 = 1
++    let at: u64 = 0
++    while at < value.len() {
++        at = value.next_grapheme(at)
++        let x = v.measure_text(value[0..at], font)
++        v.field_stops.push(ui.authority.GlyphStop { byte: at, x })
++        count += 1
++    }
++    // a fallback width would not match the drawn text.
++    let missed = v.measure_miss
++    v.measure_miss = missed || missed_before
++    if missed {
++        v.field_stops.truncate(first)
++        return 0
++    }
++    count
++}
++
+ priv fn simple_field_declare_in<Msg>(
+     mut v: View<Msg>,
+     mut book: ui.engine.SimpleFieldBook,
+@@ -2804,7 +2837,7 @@
+             .None
+         }
+     } else if !is_probe {
+-        let count = f.append_stops(mut v.field_stops)
++        let count = measured_stops(mut v, f.value, font)
+         v.fields[v.fields.len() - 1].stop_count = count
+         .None
+     } else {
