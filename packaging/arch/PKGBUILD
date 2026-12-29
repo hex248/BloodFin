@@ -1,6 +1,6 @@
 # packages the released .deb.
 pkgname=bloodfin-bin
-pkgver=0.10.1
+pkgver=0.10.2
 pkgrel=1
 pkgdesc="Native Jellyfin client"
 arch=(x86_64)
@@ -14,7 +14,7 @@ conflicts=(bloodfin)
 options=(!strip !debug)
 source=("$url/releases/download/v$pkgver/bloodfin_${pkgver}_amd64.deb")
 noextract=("bloodfin_${pkgver}_amd64.deb")
-sha256sums=('c91ba9285656e6856e33032e99bea6386a13a0e7aff62a0418e9b2f6a6c19709')
+sha256sums=('24cb5dde6423d30b873ec1b1a4a4ec0ac088bf525a1c7235687e44aa300f061a')
 
 package() {
     bsdtar -xOf "bloodfin_${pkgver}_amd64.deb" data.tar.xz | bsdtar -xJf - -C "$pkgdir"
